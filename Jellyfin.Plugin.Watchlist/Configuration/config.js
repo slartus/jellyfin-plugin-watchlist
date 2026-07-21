@@ -198,6 +198,7 @@ function renderItems(view, items) {
     clear(container);
 
     if (!items.length) {
+        container.className = '';
         const empty = document.createElement('p');
         empty.className = 'fieldDescription';
         empty.textContent = 'No series added yet.';
@@ -205,35 +206,60 @@ function renderItems(view, items) {
         return;
     }
 
-    items.forEach(function (item) {
-        const row = document.createElement('div');
-        row.className = 'wl-list-item';
+    container.className = 'wl-grid';
 
-        const text = document.createElement('div');
-        text.className = 'wl-list-text';
+    items.forEach(function (item) {
+        const card = document.createElement('div');
+        card.className = 'wl-card';
+
+        const poster = document.createElement('div');
+        poster.className = 'wl-poster';
+        const imageUrl = (item.Exists && item.Id)
+            ? ApiClient.getImageUrl(item.Id, { type: 'Primary', maxHeight: 300 })
+            : null;
+        if (imageUrl) {
+            const img = document.createElement('img');
+            img.loading = 'lazy';
+            img.src = imageUrl;
+            img.addEventListener('error', function () {
+                clear(poster);
+                const noPoster = document.createElement('span');
+                noPoster.className = 'wl-noposter';
+                noPoster.textContent = 'No image';
+                poster.appendChild(noPoster);
+            });
+            poster.appendChild(img);
+        } else {
+            const noPoster = document.createElement('span');
+            noPoster.className = 'wl-noposter';
+            noPoster.textContent = 'No image';
+            poster.appendChild(noPoster);
+        }
+        card.appendChild(poster);
+
         const title = document.createElement('div');
-        title.className = 'listItemBodyText';
+        title.className = 'wl-title';
         title.textContent = (item.Name || item.Id) + (item.ProductionYear ? ' (' + item.ProductionYear + ')' : '');
+        card.appendChild(title);
+
         const sub = document.createElement('div');
-        sub.className = 'listItemBodyText secondary';
+        sub.className = 'wl-orig';
         sub.textContent = item.Exists
             ? (item.SeasonCount + ' seasons, ' + item.EpisodeCount + ' episodes')
             : 'Missing from library';
-        text.appendChild(title);
-        text.appendChild(sub);
-        row.appendChild(text);
+        card.appendChild(sub);
 
         const removeButton = document.createElement('button');
         removeButton.setAttribute('is', 'emby-button');
-        removeButton.className = 'raised button-delete';
+        removeButton.className = 'raised button-delete wl-add';
         removeButton.textContent = 'Remove';
         removeButton.title = 'Deletes the series from the library and removes its placeholder files.';
         removeButton.addEventListener('click', function () {
             removeItem(view, item.Id);
         });
-        row.appendChild(removeButton);
+        card.appendChild(removeButton);
 
-        container.appendChild(row);
+        container.appendChild(card);
     });
 }
 

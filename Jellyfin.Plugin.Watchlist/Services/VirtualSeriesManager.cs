@@ -91,7 +91,7 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 {
                     AddUnique(results, seen, new WatchlistSearchResult
                     {
-                        Name = r.Name,
+                        Name = r.Name ?? string.Empty,
                         ProductionYear = r.ProductionYear,
                         ImageUrl = r.ImageUrl,
                         Overview = r.Overview,
@@ -101,7 +101,51 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 }
             }
 
-            return results;
+            // Rank by how well the title matches the query so loose provider hits sink to the bottom.
+            // OrderByDescending is stable, so equal-score ties keep insertion order (TMDb first).
+            return results
+                .OrderByDescending(r => Math.Max(Relevance(r.Name, name), Relevance(r.OriginalName, name)))
+                .ToList();
+        }
+
+        internal static int Relevance(string? name, string? query)
+        {
+            if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(query))
+            {
+                return 0;
+            }
+
+            var trimmedName = name.Trim();
+            var trimmedQuery = query.Trim();
+
+            if (trimmedName.Equals(trimmedQuery, StringComparison.OrdinalIgnoreCase))
+            {
+                return 100;
+            }
+
+            if (trimmedName.StartsWith(trimmedQuery, StringComparison.OrdinalIgnoreCase))
+            {
+                return 80;
+            }
+
+            if (trimmedName.Contains(trimmedQuery, StringComparison.OrdinalIgnoreCase))
+            {
+                return 60;
+            }
+
+            var queryTokens = trimmedQuery.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (queryTokens.Length == 0)
+            {
+                return 0;
+            }
+
+            var matched = queryTokens.Count(token => trimmedName.Contains(token, StringComparison.OrdinalIgnoreCase));
+            if (matched == queryTokens.Length)
+            {
+                return 40;
+            }
+
+            return matched * 5;
         }
 
         private static Dictionary<string, string> NormalizeProviderIds(IReadOnlyDictionary<string, string>? providerIds)

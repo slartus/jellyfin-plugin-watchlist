@@ -74,6 +74,16 @@ namespace Jellyfin.Plugin.Watchlist.Tests
             Assert.Equal(expected, VirtualSeriesManager.BuildFolderName(request));
         }
 
+        [Theory]
+        [InlineData("Дом Дракона", "дом дракона", 100)]
+        [InlineData("Дом Дракона: Начало", "дом дракона", 80)]
+        [InlineData("Как приручить дракона 2", "дом дракона", 5)]
+        [InlineData("Совсем другое", "дом дракона", 0)]
+        public void Relevance_RanksByTitleMatch(string name, string query, int expected)
+        {
+            Assert.Equal(expected, VirtualSeriesManager.Relevance(name, query));
+        }
+
         [Fact]
         public void ResolveTargetLibraryPath_NotFound_ReturnsNull()
         {

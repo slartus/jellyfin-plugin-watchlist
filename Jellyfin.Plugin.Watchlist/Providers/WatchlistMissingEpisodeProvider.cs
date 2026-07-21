@@ -234,18 +234,16 @@ namespace Jellyfin.Plugin.Watchlist.Providers
                     continue;
                 }
 
-                var existingNumbers = season.GetEpisodes()
+                var existingByNumber = season.GetEpisodes()
                     .OfType<Episode>()
                     .Where(e => e.IndexNumber.HasValue)
-                    .Select(e => e.IndexNumber!.Value)
-                    .ToHashSet();
+                    .GroupBy(e => e.IndexNumber!.Value)
+                    .ToDictionary(g => g.Key, g => g.First());
 
-                foreach (var episode in seasonDetail.Episodes)
+                foreach (var tmdbEpisode in seasonDetail.Episodes)
                 {
-                    if (!existingNumbers.Contains(episode.EpisodeNumber))
-                    {
-                        AddVirtualEpisode(series, season, episode);
-                    }
+                    existingByNumber.TryGetValue(tmdbEpisode.EpisodeNumber, out var existing);
+                    await UpsertEpisodeAsync(series, season, tmdbEpisode, existing, cancellationToken).ConfigureAwait(false);
                 }
             }
         }
@@ -288,21 +286,27 @@ namespace Jellyfin.Plugin.Watchlist.Providers
             return season;
         }
 
-        private void AddVirtualEpisode(Series series, Season season, TmdbEpisode tmdbEpisode)
+        private async Task UpsertEpisodeAsync(Series series, Season season, TmdbEpisode tmdbEpisode, Episode? existing, CancellationToken cancellationToken)
         {
-            var idKey = string.Concat(
-                series.Id.ToString("N", CultureInfo.InvariantCulture),
-                "s",
-                tmdbEpisode.SeasonNumber.ToString(CultureInfo.InvariantCulture),
-                "e",
-                tmdbEpisode.EpisodeNumber.ToString(CultureInfo.InvariantCulture));
-
-            var episode = new Episode
+            // Never overwrite a real (downloaded) episode.
+            if (existing is not null && !existing.IsVirtualItem)
             {
-                Name = tmdbEpisode.Name,
+                return;
+            }
+
+            var isNew = existing is null;
+            var episode = existing ?? new Episode
+            {
                 IndexNumber = tmdbEpisode.EpisodeNumber,
                 ParentIndexNumber = tmdbEpisode.SeasonNumber,
-                Id = _libraryManager.GetNewItemId(idKey, typeof(Episode)),
+                Id = _libraryManager.GetNewItemId(
+                    string.Concat(
+                        series.Id.ToString("N", CultureInfo.InvariantCulture),
+                        "s",
+                        tmdbEpisode.SeasonNumber.ToString(CultureInfo.InvariantCulture),
+                        "e",
+                        tmdbEpisode.EpisodeNumber.ToString(CultureInfo.InvariantCulture)),
+                    typeof(Episode)),
                 IsVirtualItem = true,
                 SeasonId = season.Id,
                 SeriesId = series.Id,
@@ -311,39 +315,88 @@ namespace Jellyfin.Plugin.Watchlist.Providers
                 SeriesPresentationUniqueKey = series.GetPresentationUniqueKey()
             };
 
+            var changed = ApplyEpisodeFields(episode, tmdbEpisode);
+
+            if (isNew)
+            {
+                episode.PresentationUniqueKey = episode.GetPresentationUniqueKey();
+                season.AddChild(episode);
+                QueueImageRefresh(episode.Id);
+            }
+            else if (changed)
+            {
+                await episode.UpdateToRepositoryAsync(ItemUpdateType.MetadataDownload, cancellationToken).ConfigureAwait(false);
+            }
+        }
+
+        /// <summary>
+        /// Applies TMDb fields to the episode, returning whether any managed field actually changed.
+        /// </summary>
+        private static bool ApplyEpisodeFields(Episode episode, TmdbEpisode tmdbEpisode)
+        {
+            var changed = false;
+
+            if (!string.Equals(episode.Name, tmdbEpisode.Name, StringComparison.Ordinal))
+            {
+                episode.Name = tmdbEpisode.Name;
+                changed = true;
+            }
+
             if (tmdbEpisode.Id > 0)
             {
-                episode.SetProviderId(MetadataProvider.Tmdb, tmdbEpisode.Id.ToString(CultureInfo.InvariantCulture));
+                var tmdbIdString = tmdbEpisode.Id.ToString(CultureInfo.InvariantCulture);
+                if (!string.Equals(episode.GetProviderId(MetadataProvider.Tmdb), tmdbIdString, StringComparison.Ordinal))
+                {
+                    episode.SetProviderId(MetadataProvider.Tmdb, tmdbIdString);
+                    changed = true;
+                }
             }
 
             DateTime? premiereDate = null;
             if (DateTime.TryParse(tmdbEpisode.AirDate, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var airDate))
             {
                 premiereDate = airDate;
-                episode.PremiereDate = airDate;
-                episode.ProductionYear = airDate.Year;
+                if (episode.PremiereDate != airDate)
+                {
+                    episode.PremiereDate = airDate;
+                    changed = true;
+                }
+
+                if (episode.ProductionYear != airDate.Year)
+                {
+                    episode.ProductionYear = airDate.Year;
+                    changed = true;
+                }
             }
 
-            episode.Overview = BuildOverview(tmdbEpisode.Overview, premiereDate);
+            var overview = BuildOverview(tmdbEpisode.Overview, premiereDate);
+            if (!string.Equals(episode.Overview, overview, StringComparison.Ordinal))
+            {
+                episode.Overview = overview;
+                changed = true;
+            }
 
-            if (tmdbEpisode.VoteAverage > 0)
+            if (tmdbEpisode.VoteAverage > 0 && episode.CommunityRating != tmdbEpisode.VoteAverage)
             {
                 episode.CommunityRating = tmdbEpisode.VoteAverage;
+                changed = true;
             }
 
             if (tmdbEpisode.Runtime is > 0)
             {
-                episode.RunTimeTicks = TimeSpan.FromMinutes(tmdbEpisode.Runtime.Value).Ticks;
+                var ticks = TimeSpan.FromMinutes(tmdbEpisode.Runtime.Value).Ticks;
+                if (episode.RunTimeTicks != ticks)
+                {
+                    episode.RunTimeTicks = ticks;
+                    changed = true;
+                }
             }
 
-            episode.PresentationUniqueKey = episode.GetPresentationUniqueKey();
-            season.AddChild(episode);
-            QueueImageRefresh(episode.Id);
+            return changed;
         }
 
-        // Известное ограничение: префикс проставляется при создании эпизода и не переписывается
-        // на последующих проходах (создаём только недостающие номера), поэтому у вышедшего позже
-        // эпизода строка "Выйдет ..." остаётся до замены на реальный файл или полного refresh.
+        // Prepends a Russian air-date line for unaired episodes. Re-evaluated on every upsert,
+        // so the prefix disappears automatically once the episode has aired.
         private static string? BuildOverview(string? overview, DateTime? premiereDate)
         {
             if (premiereDate is null || premiereDate.Value.Date <= DateTime.UtcNow.Date)
