@@ -9,6 +9,14 @@
     "imageUrl": "https://raw.githubusercontent.com/slartus/jellyfin-plugin-watchlist/main/doc/logo.png",
     "versions": [
       {
+        "version": "1.1.0.0",
+        "changelog": "Arbitrary tags on added series: set them in the add form or via the API (Add.Tags, AddByName ?tags=, PUT Items/{id}/Tags), edit inline in the managed list; tags are merged into Series.Tags non-destructively and re-applied after refreshes (used only to separate series for filtering). Target library is now picked from a dropdown of Shows libraries.",
+        "targetAbi": "10.11.11.0",
+        "sourceUrl": "https://github.com/slartus/jellyfin-plugin-watchlist/releases/download/v1.1.0.0/watchlist_1.1.0.0.zip",
+        "checksum": "9fe92f55c04f42d192e5a2abf0fceae2",
+        "timestamp": "2026-07-21T10:29:08Z"
+      },
+      {
         "version": "1.0.3.0",
         "changelog": "Upsert existing virtual episodes; unaired-episode air-date prefix; search relevance ranking; Added-series poster grid.",
         "targetAbi": "10.11.11.0",
