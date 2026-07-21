@@ -6,6 +6,7 @@ function loadConfig(view) {
         view.querySelector('#TargetLibraryName').value = config.TargetLibraryName || '';
         view.querySelector('#RefreshIntervalHours').value = config.RefreshIntervalHours || 24;
         view.querySelector('#TmdbApiKey').value = config.TmdbApiKey || '';
+        view.querySelector('#SearchInstalledProviders').checked = config.SearchInstalledProviders || false;
         Dashboard.hideLoadingMsg();
     });
 }
@@ -16,6 +17,7 @@ function saveConfig(view) {
         config.TargetLibraryName = view.querySelector('#TargetLibraryName').value;
         config.RefreshIntervalHours = parseInt(view.querySelector('#RefreshIntervalHours').value, 10) || 24;
         config.TmdbApiKey = view.querySelector('#TmdbApiKey').value;
+        config.SearchInstalledProviders = view.querySelector('#SearchInstalledProviders').checked;
         ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
             Dashboard.processPluginConfigurationUpdateResult(result);
         });

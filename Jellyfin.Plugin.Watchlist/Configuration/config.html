@@ -37,6 +37,13 @@
                     <input is="emby-input" id="TmdbApiKey" type="text" label="TMDb API key (v3)" />
                     <div class="fieldDescription">Used by the plugin's own "Watchlist Missing Episodes (TMDb)" fetcher. Free key from themoviedb.org.</div>
                 </div>
+                <div class="checkboxContainer checkboxContainer-withDescription">
+                    <label>
+                        <input is="emby-checkbox" type="checkbox" id="SearchInstalledProviders" />
+                        <span>Also search installed metadata providers</span>
+                    </label>
+                    <div class="fieldDescription checkboxFieldDescription">Adds results from your installed providers (KinoPoisk, OMDb, etc.) alongside TMDb, de-duplicated.</div>
+                </div>
                 <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
             </form>
 

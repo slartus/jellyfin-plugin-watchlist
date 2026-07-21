@@ -61,30 +61,63 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 return Array.Empty<WatchlistSearchResult>();
             }
 
-            if (TmdbClient.HasApiKey)
+            var hasKey = TmdbClient.HasApiKey;
+            var includeProviders = Plugin.Instance?.Configuration.SearchInstalledProviders ?? false;
+
+            var results = new List<WatchlistSearchResult>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (hasKey)
             {
                 var found = await _tmdbClient.SearchSeriesAsync(name, MetadataLanguage, cancellationToken).ConfigureAwait(false);
-                return found.Select(ToSearchResult).ToList();
+                foreach (var item in found)
+                {
+                    AddUnique(results, seen, ToSearchResult(item));
+                }
             }
 
-            var query = new RemoteSearchQuery<SeriesInfo>
+            if (includeProviders || !hasKey)
             {
-                SearchInfo = new SeriesInfo { Name = name }
-            };
-            var results = await _providerManager
-                .GetRemoteSearchResults<Series, SeriesInfo>(query, cancellationToken)
-                .ConfigureAwait(false);
-            return results.Select(r => new WatchlistSearchResult
+                var query = new RemoteSearchQuery<SeriesInfo>
+                {
+                    SearchInfo = new SeriesInfo { Name = name }
+                };
+                var providerResults = await _providerManager
+                    .GetRemoteSearchResults<Series, SeriesInfo>(query, cancellationToken)
+                    .ConfigureAwait(false);
+                foreach (var r in providerResults)
+                {
+                    AddUnique(results, seen, new WatchlistSearchResult
+                    {
+                        Name = r.Name,
+                        ProductionYear = r.ProductionYear,
+                        ImageUrl = r.ImageUrl,
+                        Overview = r.Overview,
+                        SearchProviderName = r.SearchProviderName,
+                        ProviderIds = r.ProviderIds is null
+                            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                            : new Dictionary<string, string>(r.ProviderIds, StringComparer.OrdinalIgnoreCase)
+                    });
+                }
+            }
+
+            return results;
+        }
+
+        private static void AddUnique(List<WatchlistSearchResult> results, HashSet<string> seen, WatchlistSearchResult candidate)
+        {
+            var key = candidate.ProviderIds.TryGetValue("Tmdb", out var tmdbId) && !string.IsNullOrEmpty(tmdbId)
+                ? string.Concat("tmdb:", tmdbId)
+                : string.Concat(
+                    "ny:",
+                    candidate.Name.ToUpperInvariant(),
+                    "|",
+                    candidate.ProductionYear?.ToString(CultureInfo.InvariantCulture) ?? "0");
+
+            if (seen.Add(key))
             {
-                Name = r.Name,
-                ProductionYear = r.ProductionYear,
-                ImageUrl = r.ImageUrl,
-                Overview = r.Overview,
-                SearchProviderName = r.SearchProviderName,
-                ProviderIds = r.ProviderIds is null
-                    ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                    : new Dictionary<string, string>(r.ProviderIds, StringComparer.OrdinalIgnoreCase)
-            }).ToList();
+                results.Add(candidate);
+            }
         }
 
         /// <inheritdoc />

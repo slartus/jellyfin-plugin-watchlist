@@ -22,6 +22,12 @@ namespace Jellyfin.Plugin.Watchlist.Configuration
         public string TmdbApiKey { get; set; } = string.Empty;
 
         /// <summary>
+        /// Gets or sets a value indicating whether search also queries the installed Jellyfin
+        /// metadata providers (KinoPoisk, OMDb, etc.) in addition to TMDb.
+        /// </summary>
+        public bool SearchInstalledProviders { get; set; }
+
+        /// <summary>
         /// Gets or sets how often, in hours, the refresh scheduled task re-scans added virtual series.
         /// Minimum one hour.
         /// </summary>
