@@ -83,6 +83,13 @@ function renderResults(view, results) {
             card.appendChild(year);
         }
 
+        if (r.SearchProviderName) {
+            const source = document.createElement('span');
+            source.className = 'wl-source';
+            source.textContent = r.SearchProviderName;
+            card.appendChild(source);
+        }
+
         const addButton = document.createElement('button');
         addButton.setAttribute('is', 'emby-button');
         addButton.className = 'raised wl-add';
