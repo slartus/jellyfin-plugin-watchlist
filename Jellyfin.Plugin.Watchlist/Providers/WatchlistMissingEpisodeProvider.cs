@@ -55,6 +55,7 @@ namespace Jellyfin.Plugin.Watchlist.Providers
         public Task StartAsync(CancellationToken cancellationToken)
         {
             _providerManager.RefreshCompleted += OnRefreshComplete;
+            _libraryManager.ItemAdded += OnItemAdded;
             return Task.CompletedTask;
         }
 
@@ -62,7 +63,38 @@ namespace Jellyfin.Plugin.Watchlist.Providers
         public Task StopAsync(CancellationToken cancellationToken)
         {
             _providerManager.RefreshCompleted -= OnRefreshComplete;
+            _libraryManager.ItemAdded -= OnItemAdded;
             return Task.CompletedTask;
+        }
+
+        private void OnItemAdded(object? sender, ItemChangeEventArgs eventArgs)
+        {
+            var item = eventArgs.Item;
+            if (item.IsVirtualItem)
+            {
+                return;
+            }
+
+            var series = item switch
+            {
+                Series s => s,
+                Episode e => e.Series,
+                _ => null
+            };
+
+            if (series is null || !IsEnabledForLibrary(series))
+            {
+                return;
+            }
+
+            try
+            {
+                HandleSeriesAsync(series, CancellationToken.None).GetAwaiter().GetResult();
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Failed to populate episodes for {SeriesName}", series.Name);
+            }
         }
 
         private void OnRefreshComplete(object? sender, GenericEventArgs<MediaBrowser.Controller.Entities.BaseItem> eventArgs)

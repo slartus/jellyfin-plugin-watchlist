@@ -217,13 +217,16 @@ namespace Jellyfin.Plugin.Watchlist.Services
             }
 
             var items = new List<WatchlistItem>();
+            var surviving = new List<string>();
             foreach (var folder in config.AddedFolders)
             {
                 if (_libraryManager.FindByPath(folder, true) is not Series series)
                 {
-                    items.Add(new WatchlistItem { Id = folder, Name = Path.GetFileName(folder), Exists = false });
+                    // The series was removed from the library elsewhere; drop it from tracking.
                     continue;
                 }
+
+                surviving.Add(folder);
 
                 var children = series.GetRecursiveChildren();
                 items.Add(new WatchlistItem
@@ -235,6 +238,12 @@ namespace Jellyfin.Plugin.Watchlist.Services
                     EpisodeCount = children.Count(c => c is Episode),
                     Exists = true
                 });
+            }
+
+            if (surviving.Count != config.AddedFolders.Length)
+            {
+                config.AddedFolders = surviving.ToArray();
+                Plugin.Instance?.SaveConfiguration();
             }
 
             return items;
