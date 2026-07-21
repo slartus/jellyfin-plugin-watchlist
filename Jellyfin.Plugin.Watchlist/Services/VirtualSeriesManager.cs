@@ -233,8 +233,9 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 // that merely shares provider ids.
                 if (tags.Length > 0 && existing is Series existingSeries && IsTracked(existingSeries.ContainingFolderPath))
                 {
+                    var previous = GetStoredTags(existingSeries.ContainingFolderPath) ?? Array.Empty<string>();
                     StoreTags(existingSeries.ContainingFolderPath, tags);
-                    await ApplyTagsToSeriesAsync(existingSeries, tags, cancellationToken).ConfigureAwait(false);
+                    await ApplyManagedTagsAsync(existingSeries, previous, tags, authoritative: true, cancellationToken).ConfigureAwait(false);
                 }
 
                 _logger.LogInformation("Skip add of {Name}: already present as {ExistingName}", request.Name, existing.Name);
@@ -412,6 +413,7 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 return false;
             }
 
+            var previous = GetStoredTags(folder) ?? Array.Empty<string>();
             var normalized = NormalizeTags(tags);
             if (normalized.Length == 0)
             {
@@ -422,7 +424,7 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 StoreTags(folder, normalized);
             }
 
-            await ApplyTagsToSeriesAsync(series, normalized, cancellationToken).ConfigureAwait(false);
+            await ApplyManagedTagsAsync(series, previous, normalized, authoritative: true, cancellationToken).ConfigureAwait(false);
             return true;
         }
 
@@ -443,7 +445,7 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 return;
             }
 
-            await ApplyTagsToSeriesAsync(series, desired, cancellationToken).ConfigureAwait(false);
+            await ApplyManagedTagsAsync(series, Array.Empty<string>(), desired, authoritative: false, cancellationToken).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -713,28 +715,47 @@ namespace Jellyfin.Plugin.Watchlist.Services
             return result.ToArray();
         }
 
-        private static bool TagsEqual(string[] current, string[] desired)
+        // Merges the plugin's own tags into Series.Tags without discarding tags owned by other sources
+        // (e.g. TMDb keywords). When authoritative (a user edit), tags the plugin previously applied but
+        // that are no longer desired are removed; foreign tags are always kept. When not authoritative
+        // (a post-refresh reconcile), tags are only added back, never removed.
+        private async Task ApplyManagedTagsAsync(
+            Series series,
+            string[] previousOwn,
+            string[] desiredOwn,
+            bool authoritative,
+            CancellationToken cancellationToken)
         {
-            if (current.Length != desired.Length)
+            var set = new HashSet<string>(series.Tags ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            var changed = false;
+
+            if (authoritative)
             {
-                return false;
+                foreach (var tag in previousOwn)
+                {
+                    if (!desiredOwn.Contains(tag, StringComparer.OrdinalIgnoreCase) && set.Remove(tag))
+                    {
+                        changed = true;
+                    }
+                }
             }
 
-            var set = new HashSet<string>(current, StringComparer.OrdinalIgnoreCase);
-            return desired.All(set.Contains);
-        }
+            foreach (var tag in desiredOwn)
+            {
+                if (set.Add(tag))
+                {
+                    changed = true;
+                }
+            }
 
-        private async Task ApplyTagsToSeriesAsync(Series series, string[] desired, CancellationToken cancellationToken)
-        {
-            var current = series.Tags ?? Array.Empty<string>();
-            if (TagsEqual(current, desired))
+            if (!changed)
             {
                 return;
             }
 
-            series.Tags = desired;
+            series.Tags = set.ToArray();
             await series.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
-            _logger.LogInformation("Applied tags [{Tags}] to {Series}", string.Join(", ", desired), series.Name);
+            _logger.LogInformation("Reconciled managed tags for {Series}; tags are now [{Tags}]", series.Name, string.Join(", ", series.Tags));
         }
 
         private static bool IsTracked(string folder)
