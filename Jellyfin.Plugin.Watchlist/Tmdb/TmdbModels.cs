@@ -163,6 +163,12 @@ namespace Jellyfin.Plugin.Watchlist.Tmdb
         /// </summary>
         [JsonPropertyName("air_date")]
         public string? AirDate { get; set; }
+
+        /// <summary>
+        /// Gets or sets the TMDb community rating (0-10).
+        /// </summary>
+        [JsonPropertyName("vote_average")]
+        public float VoteAverage { get; set; }
     }
 
     /// <summary>

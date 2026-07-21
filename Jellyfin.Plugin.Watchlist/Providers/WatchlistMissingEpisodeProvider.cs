@@ -226,6 +226,11 @@ namespace Jellyfin.Plugin.Watchlist.Providers
                 episode.ProductionYear = airDate.Year;
             }
 
+            if (tmdbEpisode.VoteAverage > 0)
+            {
+                episode.CommunityRating = tmdbEpisode.VoteAverage;
+            }
+
             episode.PresentationUniqueKey = episode.GetPresentationUniqueKey();
             season.AddChild(episode);
         }
