@@ -30,6 +30,45 @@ function clear(el) {
     }
 }
 
+function buildSourceUrl(result) {
+    const ids = result.ProviderIds || {};
+    const get = function (name) {
+        for (const key in ids) {
+            if (key.toLowerCase() === name) {
+                return ids[key];
+            }
+        }
+        return null;
+    };
+
+    const tmdb = get('tmdb');
+    const kinopoisk = get('kinopoisk');
+    const imdb = get('imdb');
+    const tvdb = get('tvdb');
+    const source = (result.SearchProviderName || '').toLowerCase();
+
+    if ((source.indexOf('кино') >= 0 || source.indexOf('kino') >= 0) && kinopoisk) {
+        return 'https://www.kinopoisk.ru/series/' + kinopoisk + '/';
+    }
+    if (source === 'tmdb' && tmdb) {
+        return 'https://www.themoviedb.org/tv/' + tmdb;
+    }
+
+    if (tmdb) {
+        return 'https://www.themoviedb.org/tv/' + tmdb;
+    }
+    if (kinopoisk) {
+        return 'https://www.kinopoisk.ru/series/' + kinopoisk + '/';
+    }
+    if (imdb) {
+        return 'https://www.imdb.com/title/' + imdb + '/';
+    }
+    if (tvdb) {
+        return 'https://thetvdb.com/dereferrer/series/' + tvdb;
+    }
+    return null;
+}
+
 function renderResults(view, results) {
     const container = view.querySelector('#SearchResults');
     clear(container);
@@ -64,7 +103,16 @@ function renderResults(view, results) {
         }
         card.appendChild(poster);
 
-        const title = document.createElement('div');
+        const sourceUrl = buildSourceUrl(r);
+        let title;
+        if (sourceUrl) {
+            title = document.createElement('a');
+            title.href = sourceUrl;
+            title.target = '_blank';
+            title.rel = 'noopener noreferrer';
+        } else {
+            title = document.createElement('div');
+        }
         title.className = 'wl-title';
         title.textContent = r.Name;
         card.appendChild(title);
