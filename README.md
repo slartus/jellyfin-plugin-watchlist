@@ -40,12 +40,26 @@ that one instead — pick a single missing-episode fetcher per library to avoid 
 
 Dashboard → Plugins → **Watchlist** → **Settings**:
 
-- **Target library name** — an existing Shows library (e.g. `Сериалы-Ожидаемое`).
+- **Target library** — pick an existing Shows library from the dropdown (e.g. `Сериалы-Ожидаемое`).
 - **Refresh interval (hours)** — how often the scheduled task re-scans added series.
 - **TMDb API key (v3)** — used by the plugin's fetcher and search.
+- **Default tags** — comma-separated tags pre-filled in the add form and applied when a series is
+  added without explicit tags (e.g. from the API).
 
-Then use the **Add a series** search box, pick a result, and click **Add**. Added series are listed
-below with a **Remove** button (removal is manual only and also deletes the anchor files).
+Then use the **Add a series** search box, optionally type **tags** (comma-separated), pick a result,
+and click **Add**. Added series are listed below with their tags (editable inline) and a **Remove**
+button (removal is manual only and also deletes the anchor files).
+
+## Tags
+
+Any series added by the plugin can carry arbitrary tags. Tags are written to the series'
+`Series.Tags` and are used **only to separate the added series into filterable groups** — in a
+client, open the library and filter by **Filters → Tags** (e.g. show only `Хочу посмотреть`). Tags
+do **not** affect episode population: the fetcher and the scheduled refresh keep filling seasons and
+episodes regardless of tags, and tags are re-applied automatically if a refresh clears them.
+
+Because a fully-virtual series does not exist until the library scan finishes, tags are stored and
+applied to the series once it appears (and after every refresh).
 
 ## REST API
 
@@ -55,17 +69,21 @@ All endpoints are under `/Plugin/Watchlist` and require elevation. Authenticate 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
 | `GET` | `/Plugin/Watchlist/Search?name=` | Search TMDb; returns results with provider ids. |
-| `POST` | `/Plugin/Watchlist/Add` | Add by explicit body `{ Name, ProductionYear, ProviderIds }`. |
-| `POST` | `/Plugin/Watchlist/AddByName?name=&year=` | Search + best match + add, in one call. |
-| `GET` | `/Plugin/Watchlist/Items` | List series added by the plugin. |
+| `POST` | `/Plugin/Watchlist/Add` | Add by explicit body `{ Name, ProductionYear, ProviderIds, Tags }`. |
+| `POST` | `/Plugin/Watchlist/AddByName?name=&year=&tags=` | Search + best match + add, in one call. Repeat `tags=` or pass a comma-separated value. |
+| `GET` | `/Plugin/Watchlist/Items` | List series added by the plugin (includes their `Tags`). |
+| `PUT` | `/Plugin/Watchlist/Items/{id}/Tags` | Replace the tags of a tracked series (JSON string array body). |
 | `DELETE` | `/Plugin/Watchlist/Items/{id}` | Remove an added series (and its anchor files). |
 
-Example (a bot adding a show by name):
+Tags are optional. When omitted, the configured **Default tags** are applied. They are normalized
+(trimmed, comma-split, de-duplicated case-insensitively).
+
+Example (a bot adding a show by name, tagged `Хочу посмотреть`):
 
 ```bash
 curl -X POST \
   -H "X-Emby-Token: <api-key>" \
-  "http://jellyfin:8096/Plugin/Watchlist/AddByName?name=Andor&year=2022"
+  "http://jellyfin:8096/Plugin/Watchlist/AddByName?name=Andor&year=2022&tags=%D0%A5%D0%BE%D1%87%D1%83%20%D0%BF%D0%BE%D1%81%D0%BC%D0%BE%D1%82%D1%80%D0%B5%D1%82%D1%8C"
 ```
 
 ## Building

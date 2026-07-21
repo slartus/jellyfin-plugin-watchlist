@@ -75,6 +75,7 @@ namespace Jellyfin.Plugin.Watchlist.Api
         /// </summary>
         /// <param name="name">The series name.</param>
         /// <param name="year">Optional production year to disambiguate.</param>
+        /// <param name="tags">Optional tags to apply (repeat the parameter or pass a comma-separated value).</param>
         /// <param name="cancellationToken">The cancellation token.</param>
         /// <returns>The outcome.</returns>
         [HttpPost("AddByName")]
@@ -83,9 +84,10 @@ namespace Jellyfin.Plugin.Watchlist.Api
         public async Task<ActionResult<AddSeriesResult>> AddByName(
             [FromQuery] string name,
             [FromQuery] int? year,
+            [FromQuery] string[]? tags,
             CancellationToken cancellationToken)
         {
-            var result = await _manager.AddByNameAsync(name, year, cancellationToken).ConfigureAwait(false);
+            var result = await _manager.AddByNameAsync(name, year, tags, cancellationToken).ConfigureAwait(false);
             if (!result.Created && result.Id is null)
             {
                 return BadRequest(result);
@@ -116,6 +118,25 @@ namespace Jellyfin.Plugin.Watchlist.Api
         public ActionResult Remove([FromRoute] Guid id)
         {
             return _manager.Remove(id) ? NoContent() : NotFound();
+        }
+
+        /// <summary>
+        /// Replaces the tags applied to a tracked virtual series.
+        /// </summary>
+        /// <param name="id">The item id.</param>
+        /// <param name="tags">The tags to apply.</param>
+        /// <param name="cancellationToken">The cancellation token.</param>
+        /// <returns>No content.</returns>
+        [HttpPut("Items/{id}/Tags")]
+        [ProducesResponseType(StatusCodes.Status204NoContent)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
+        public async Task<ActionResult> SetTags(
+            [FromRoute] Guid id,
+            [FromBody] string[] tags,
+            CancellationToken cancellationToken)
+        {
+            var updated = await _manager.SetTagsAsync(id, tags ?? Array.Empty<string>(), cancellationToken).ConfigureAwait(false);
+            return updated ? NoContent() : NotFound();
         }
     }
 }

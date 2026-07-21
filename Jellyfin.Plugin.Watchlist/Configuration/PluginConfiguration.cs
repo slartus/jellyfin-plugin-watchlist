@@ -42,5 +42,17 @@ namespace Jellyfin.Plugin.Watchlist.Configuration
         /// Used for the managed list, manual removal and the periodic refresh task.
         /// </summary>
         public string[] AddedFolders { get; set; } = Array.Empty<string>();
+
+        /// <summary>
+        /// Gets or sets the tags the plugin keeps applied to each tracked series, keyed by folder path.
+        /// Tags are applied to <c>Series.Tags</c> once the item exists and re-applied after refreshes.
+        /// </summary>
+        public TagEntry[] SeriesTags { get; set; } = Array.Empty<TagEntry>();
+
+        /// <summary>
+        /// Gets or sets the tags pre-filled in the add form and used as a fallback when a series is
+        /// added without any explicit tags (e.g. an external caller that omits them).
+        /// </summary>
+        public string[] DefaultTags { get; set; } = Array.Empty<string>();
     }
 }

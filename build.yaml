@@ -1,7 +1,7 @@
 ---
 name: "Watchlist"
 guid: "933f23bf-ede9-46c1-b34a-4fa2b5e70f0e"
-version: "1.0.3.0"
+version: "1.1.0.0"
 targetAbi: "10.11.11.0"
 framework: "net9.0"
 owner: "slartus"
@@ -16,6 +16,8 @@ category: "MoviesAndShows"
 artifacts:
   - "Jellyfin.Plugin.Watchlist.dll"
 changelog: >
+  1.1.0.0: arbitrary tags on added series - set them in the add form or via the API (Add.Tags, AddByName ?tags=, PUT Items/{id}/Tags), edit them inline in the managed list; tags are applied to Series.Tags and re-applied after refreshes (used only to separate series for filtering). Target library is now picked from a dropdown of existing Shows libraries.
+
   1.0.3.0: upsert existing virtual episodes (rating/overview/air-date update in place); "Выйдет DATE" prefix for unaired episodes; search relevance ranking; Added-series shown as a poster grid.
 
   1.0.2.0: self-review hardening - non-blocking background populate queue, TMDb ids/runtime/rating on virtual items, concurrency-safe tracking, input validation.

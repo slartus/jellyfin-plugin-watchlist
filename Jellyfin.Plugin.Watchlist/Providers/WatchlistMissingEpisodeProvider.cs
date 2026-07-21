@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
 using Jellyfin.Data.Events;
+using Jellyfin.Plugin.Watchlist.Services;
 using Jellyfin.Plugin.Watchlist.Tmdb;
 using MediaBrowser.Controller.BaseItemManager;
 using MediaBrowser.Controller.Entities;
@@ -34,6 +35,7 @@ namespace Jellyfin.Plugin.Watchlist.Providers
         private readonly IBaseItemManager _baseItemManager;
         private readonly IFileSystem _fileSystem;
         private readonly TmdbClient _tmdbClient;
+        private readonly IVirtualSeriesManager _seriesManager;
         private readonly ILogger<WatchlistMissingEpisodeProvider> _logger;
 
         private readonly Channel<Guid> _queue = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions
@@ -53,6 +55,7 @@ namespace Jellyfin.Plugin.Watchlist.Providers
         /// <param name="baseItemManager">The base item manager.</param>
         /// <param name="fileSystem">The file system.</param>
         /// <param name="tmdbClient">The TMDb client.</param>
+        /// <param name="seriesManager">The virtual series manager used to reconcile tags.</param>
         /// <param name="logger">The logger.</param>
         public WatchlistMissingEpisodeProvider(
             IProviderManager providerManager,
@@ -60,6 +63,7 @@ namespace Jellyfin.Plugin.Watchlist.Providers
             IBaseItemManager baseItemManager,
             IFileSystem fileSystem,
             TmdbClient tmdbClient,
+            IVirtualSeriesManager seriesManager,
             ILogger<WatchlistMissingEpisodeProvider> logger)
         {
             _providerManager = providerManager;
@@ -67,6 +71,7 @@ namespace Jellyfin.Plugin.Watchlist.Providers
             _baseItemManager = baseItemManager;
             _fileSystem = fileSystem;
             _tmdbClient = tmdbClient;
+            _seriesManager = seriesManager;
             _logger = logger;
         }
 
@@ -186,6 +191,19 @@ namespace Jellyfin.Plugin.Watchlist.Providers
                     catch (Exception ex)
                     {
                         _logger.LogWarning(ex, "Failed to populate episodes for {SeriesName}", series.Name);
+                    }
+
+                    try
+                    {
+                        await _seriesManager.ReconcileTagsAsync(series, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to reconcile tags for {SeriesName}", series.Name);
                     }
                 }
             }

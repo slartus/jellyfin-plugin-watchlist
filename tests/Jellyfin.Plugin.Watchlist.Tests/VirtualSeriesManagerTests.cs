@@ -169,6 +169,36 @@ namespace Jellyfin.Plugin.Watchlist.Tests
         }
 
         [Fact]
+        public void NormalizeTags_Null_ReturnsEmpty()
+        {
+            Assert.Empty(VirtualSeriesManager.NormalizeTags(null));
+        }
+
+        [Fact]
+        public void NormalizeTags_TrimsAndDropsEmpty()
+        {
+            var result = VirtualSeriesManager.NormalizeTags(new[] { "  Хочу посмотреть  ", "", "   ", "Приоритет" });
+
+            Assert.Equal(new[] { "Хочу посмотреть", "Приоритет" }, result);
+        }
+
+        [Fact]
+        public void NormalizeTags_SplitsCommaSeparatedValues()
+        {
+            var result = VirtualSeriesManager.NormalizeTags(new[] { "a, b ,c", "d" });
+
+            Assert.Equal(new[] { "a", "b", "c", "d" }, result);
+        }
+
+        [Fact]
+        public void NormalizeTags_DeduplicatesCaseInsensitiveKeepingFirst()
+        {
+            var result = VirtualSeriesManager.NormalizeTags(new[] { "Tag", "tag", "TAG", "Other" });
+
+            Assert.Equal(new[] { "Tag", "Other" }, result);
+        }
+
+        [Fact]
         public async Task AddAsync_PluginNotInitialized_Fails()
         {
             var result = await CreateSut().AddAsync(

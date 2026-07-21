@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Jellyfin.Data.Enums;
 using Jellyfin.Plugin.Watchlist.Api.Dtos;
+using Jellyfin.Plugin.Watchlist.Configuration;
 using Jellyfin.Plugin.Watchlist.Tmdb;
 using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
@@ -195,50 +196,60 @@ namespace Jellyfin.Plugin.Watchlist.Services
         }
 
         /// <inheritdoc />
-        public Task<AddSeriesResult> AddAsync(AddSeriesRequest request, CancellationToken cancellationToken)
+        public async Task<AddSeriesResult> AddAsync(AddSeriesRequest request, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(request);
 
             var config = Plugin.Instance?.Configuration;
             if (config is null)
             {
-                return Task.FromResult(Fail("Plugin is not initialized."));
+                return Fail("Plugin is not initialized.");
             }
 
             if (string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(Sanitize(request.Name)))
             {
-                return Task.FromResult(Fail("A series name is required."));
+                return Fail("A series name is required.");
             }
 
             request.ProviderIds = NormalizeProviderIds(request.ProviderIds);
 
             if (string.IsNullOrWhiteSpace(config.TargetLibraryName))
             {
-                return Task.FromResult(Fail("Target library is not configured. Set it on the plugin page first."));
+                return Fail("Target library is not configured. Set it on the plugin page first.");
             }
 
             var libraryPath = ResolveTargetLibraryPath(config.TargetLibraryName, out var resolveError);
             if (libraryPath is null)
             {
-                return Task.FromResult(Fail(resolveError));
+                return Fail(resolveError);
             }
+
+            var tags = ResolveTags(request.Tags, config.DefaultTags);
 
             var existing = FindExistingByProviderIds(request.ProviderIds);
             if (existing is not null)
             {
+                // Only re-tag series this plugin tracks; never touch a real, downloaded series
+                // that merely shares provider ids.
+                if (tags.Length > 0 && existing is Series existingSeries && IsTracked(existingSeries.ContainingFolderPath))
+                {
+                    StoreTags(existingSeries.ContainingFolderPath, tags);
+                    await ApplyTagsToSeriesAsync(existingSeries, tags, cancellationToken).ConfigureAwait(false);
+                }
+
                 _logger.LogInformation("Skip add of {Name}: already present as {ExistingName}", request.Name, existing.Name);
-                return Task.FromResult(new AddSeriesResult
+                return new AddSeriesResult
                 {
                     Created = false,
                     Id = existing.Id.ToString("N", CultureInfo.InvariantCulture),
                     Message = "Already present in the library."
-                });
+                };
             }
 
             var folderName = BuildFolderName(request);
             if (string.IsNullOrWhiteSpace(folderName))
             {
-                return Task.FromResult(Fail("Could not build a valid folder name for this series."));
+                return Fail("Could not build a valid folder name for this series.");
             }
 
             var seriesFolder = Path.Combine(libraryPath, folderName);
@@ -249,24 +260,29 @@ namespace Jellyfin.Plugin.Watchlist.Services
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
                 _logger.LogError(ex, "Failed to write placeholder for {Name}", request.Name);
-                return Task.FromResult(Fail("Failed to write placeholder files. Check library path permissions."));
+                return Fail("Failed to write placeholder files. Check library path permissions.");
             }
 
             Track(seriesFolder);
+            if (tags.Length > 0)
+            {
+                StoreTags(seriesFolder, tags);
+            }
+
             _libraryManager.QueueLibraryScan();
 
             _logger.LogInformation("Added watchlist series {Name} at {Folder}", request.Name, seriesFolder);
 
-            return Task.FromResult(new AddSeriesResult
+            return new AddSeriesResult
             {
                 Created = true,
                 Id = null,
                 Message = "Added. The library is scanning; seasons and episodes will appear shortly."
-            });
+            };
         }
 
         /// <inheritdoc />
-        public async Task<AddSeriesResult> AddByNameAsync(string name, int? year, CancellationToken cancellationToken)
+        public async Task<AddSeriesResult> AddByNameAsync(string name, int? year, string[]? tags, CancellationToken cancellationToken)
         {
             if (string.IsNullOrWhiteSpace(name))
             {
@@ -291,7 +307,8 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 {
                     Name = match.Name,
                     ProductionYear = match.ProductionYear,
-                    ProviderIds = match.ProviderIds
+                    ProviderIds = match.ProviderIds,
+                    Tags = tags ?? Array.Empty<string>()
                 },
                 cancellationToken).ConfigureAwait(false);
         }
@@ -312,7 +329,14 @@ namespace Jellyfin.Plugin.Watchlist.Services
             {
                 if (_libraryManager.FindByPath(folder, true) is not Series series)
                 {
-                    // The series was removed from the library elsewhere; drop it from tracking.
+                    // No item yet can mean the scan is still running (anchor folder present) or the
+                    // series was actually removed (folder gone). Only drop tracking in the latter case,
+                    // so an in-flight scan never loses its pending tags.
+                    if (Directory.Exists(folder))
+                    {
+                        surviving.Add(folder);
+                    }
+
                     continue;
                 }
 
@@ -326,7 +350,8 @@ namespace Jellyfin.Plugin.Watchlist.Services
                     ProductionYear = series.ProductionYear,
                     SeasonCount = children.Count(c => c is Season),
                     EpisodeCount = children.Count(c => c is Episode),
-                    Exists = true
+                    Exists = true,
+                    Tags = series.Tags ?? Array.Empty<string>()
                 });
             }
 
@@ -343,6 +368,10 @@ namespace Jellyfin.Plugin.Watchlist.Services
                     if (kept.Length != config.AddedFolders.Length)
                     {
                         config.AddedFolders = kept;
+                        var keptSet = new HashSet<string>(kept, StringComparer.Ordinal);
+                        config.SeriesTags = config.SeriesTags
+                            .Where(e => keptSet.Contains(e.Path))
+                            .ToArray();
                         Plugin.Instance?.SaveConfiguration();
                     }
                 }
@@ -362,10 +391,59 @@ namespace Jellyfin.Plugin.Watchlist.Services
             var folder = series.ContainingFolderPath;
             DeleteFolderSafe(folder);
             Untrack(folder);
+            RemoveStoredTags(folder);
 
             _libraryManager.DeleteItem(series, new DeleteOptions { DeleteFileLocation = false }, true);
             _logger.LogInformation("Removed watchlist series {Id} ({Folder})", id, folder);
             return true;
+        }
+
+        /// <inheritdoc />
+        public async Task<bool> SetTagsAsync(Guid id, string[] tags, CancellationToken cancellationToken)
+        {
+            if (_libraryManager.GetItemById(id) is not Series series)
+            {
+                return false;
+            }
+
+            var folder = series.ContainingFolderPath;
+            if (!IsTracked(folder))
+            {
+                return false;
+            }
+
+            var normalized = NormalizeTags(tags);
+            if (normalized.Length == 0)
+            {
+                RemoveStoredTags(folder);
+            }
+            else
+            {
+                StoreTags(folder, normalized);
+            }
+
+            await ApplyTagsToSeriesAsync(series, normalized, cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        /// <inheritdoc />
+        public async Task ReconcileTagsAsync(Series series, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(series);
+
+            var folder = series.ContainingFolderPath;
+            if (string.IsNullOrEmpty(folder))
+            {
+                return;
+            }
+
+            var desired = GetStoredTags(folder);
+            if (desired is null)
+            {
+                return;
+            }
+
+            await ApplyTagsToSeriesAsync(series, desired, cancellationToken).ConfigureAwait(false);
         }
 
         /// <inheritdoc />
@@ -598,6 +676,126 @@ namespace Jellyfin.Plugin.Watchlist.Services
                     .Where(x => !string.Equals(x, folder, StringComparison.Ordinal))
                     .ToArray();
                 plugin.SaveConfiguration();
+            }
+        }
+
+        private static string[] ResolveTags(string[]? requestTags, string[]? defaultTags)
+        {
+            var tags = NormalizeTags(requestTags);
+            return tags.Length > 0 ? tags : NormalizeTags(defaultTags);
+        }
+
+        internal static string[] NormalizeTags(IEnumerable<string>? tags)
+        {
+            if (tags is null)
+            {
+                return Array.Empty<string>();
+            }
+
+            var result = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var raw in tags)
+            {
+                if (string.IsNullOrEmpty(raw))
+                {
+                    continue;
+                }
+
+                foreach (var part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                {
+                    if (seen.Add(part))
+                    {
+                        result.Add(part);
+                    }
+                }
+            }
+
+            return result.ToArray();
+        }
+
+        private static bool TagsEqual(string[] current, string[] desired)
+        {
+            if (current.Length != desired.Length)
+            {
+                return false;
+            }
+
+            var set = new HashSet<string>(current, StringComparer.OrdinalIgnoreCase);
+            return desired.All(set.Contains);
+        }
+
+        private async Task ApplyTagsToSeriesAsync(Series series, string[] desired, CancellationToken cancellationToken)
+        {
+            var current = series.Tags ?? Array.Empty<string>();
+            if (TagsEqual(current, desired))
+            {
+                return;
+            }
+
+            series.Tags = desired;
+            await series.UpdateToRepositoryAsync(ItemUpdateType.MetadataEdit, cancellationToken).ConfigureAwait(false);
+            _logger.LogInformation("Applied tags [{Tags}] to {Series}", string.Join(", ", desired), series.Name);
+        }
+
+        private static bool IsTracked(string folder)
+        {
+            var plugin = Plugin.Instance;
+            return plugin is not null
+                && !string.IsNullOrEmpty(folder)
+                && plugin.Configuration.AddedFolders.Contains(folder, StringComparer.Ordinal);
+        }
+
+        private static string[]? GetStoredTags(string folder)
+        {
+            var plugin = Plugin.Instance;
+            if (plugin is null)
+            {
+                return null;
+            }
+
+            var entry = plugin.Configuration.SeriesTags
+                .FirstOrDefault(e => string.Equals(e.Path, folder, StringComparison.Ordinal));
+            return entry?.Tags;
+        }
+
+        private static void StoreTags(string folder, string[] tags)
+        {
+            var plugin = Plugin.Instance;
+            if (plugin is null || string.IsNullOrEmpty(folder))
+            {
+                return;
+            }
+
+            lock (ConfigLock)
+            {
+                var entries = plugin.Configuration.SeriesTags
+                    .Where(e => !string.Equals(e.Path, folder, StringComparison.Ordinal))
+                    .Append(new TagEntry { Path = folder, Tags = tags })
+                    .ToArray();
+                plugin.Configuration.SeriesTags = entries;
+                plugin.SaveConfiguration();
+            }
+        }
+
+        private static void RemoveStoredTags(string folder)
+        {
+            var plugin = Plugin.Instance;
+            if (plugin is null || string.IsNullOrEmpty(folder))
+            {
+                return;
+            }
+
+            lock (ConfigLock)
+            {
+                var current = plugin.Configuration.SeriesTags;
+                var kept = current
+                    .Where(e => !string.Equals(e.Path, folder, StringComparison.Ordinal))
+                    .ToArray();
+                if (kept.Length != current.Length)
+                {
+                    plugin.Configuration.SeriesTags = kept;
+                    plugin.SaveConfiguration();
+                }
             }
         }
     }

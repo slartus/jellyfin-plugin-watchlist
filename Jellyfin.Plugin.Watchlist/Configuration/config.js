@@ -1,13 +1,65 @@
 const pluginId = '933f23bf-ede9-46c1-b34a-4fa2b5e70f0e';
 
+function parseTags(value) {
+    if (!value) {
+        return [];
+    }
+    return value.split(',').map(function (t) {
+        return t.trim();
+    }).filter(function (t) {
+        return t.length > 0;
+    });
+}
+
+function populateLibraries(view, selected) {
+    return ApiClient.getVirtualFolders().then(function (folders) {
+        const select = view.querySelector('#TargetLibraryName');
+        clear(select);
+
+        const shows = (folders || []).filter(function (f) {
+            return f.CollectionType === 'tvshows';
+        });
+
+        if (!selected) {
+            const placeholder = document.createElement('option');
+            placeholder.value = '';
+            placeholder.textContent = shows.length ? '— Select a Shows library —' : 'No Shows libraries found';
+            select.appendChild(placeholder);
+        }
+
+        if (selected && !shows.some(function (f) { return f.Name === selected; })) {
+            const orphan = document.createElement('option');
+            orphan.value = selected;
+            orphan.textContent = selected + ' (not a Shows library?)';
+            select.appendChild(orphan);
+        }
+
+        shows.forEach(function (f) {
+            const opt = document.createElement('option');
+            opt.value = f.Name;
+            opt.textContent = f.Name;
+            select.appendChild(opt);
+        });
+
+        select.value = selected || '';
+    });
+}
+
 function loadConfig(view) {
     Dashboard.showLoadingMsg();
     ApiClient.getPluginConfiguration(pluginId).then(function (config) {
-        view.querySelector('#TargetLibraryName').value = config.TargetLibraryName || '';
-        view.querySelector('#RefreshIntervalHours').value = config.RefreshIntervalHours || 24;
-        view.querySelector('#TmdbApiKey').value = config.TmdbApiKey || '';
-        view.querySelector('#SearchInstalledProviders').checked = config.SearchInstalledProviders || false;
+        const defaultTags = (config.DefaultTags || []).join(', ');
+        return populateLibraries(view, config.TargetLibraryName || '').then(function () {
+            view.querySelector('#RefreshIntervalHours').value = config.RefreshIntervalHours || 24;
+            view.querySelector('#TmdbApiKey').value = config.TmdbApiKey || '';
+            view.querySelector('#SearchInstalledProviders').checked = config.SearchInstalledProviders || false;
+            view.querySelector('#DefaultTags').value = defaultTags;
+            view.querySelector('#AddTags').value = defaultTags;
+            Dashboard.hideLoadingMsg();
+        });
+    }).catch(function () {
         Dashboard.hideLoadingMsg();
+        Dashboard.alert('Failed to load configuration.');
     });
 }
 
@@ -18,9 +70,13 @@ function saveConfig(view) {
         config.RefreshIntervalHours = parseInt(view.querySelector('#RefreshIntervalHours').value, 10) || 24;
         config.TmdbApiKey = view.querySelector('#TmdbApiKey').value;
         config.SearchInstalledProviders = view.querySelector('#SearchInstalledProviders').checked;
+        config.DefaultTags = parseTags(view.querySelector('#DefaultTags').value);
         ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
             Dashboard.processPluginConfigurationUpdateResult(result);
         });
+    }).catch(function () {
+        Dashboard.hideLoadingMsg();
+        Dashboard.alert('Failed to save configuration.');
     });
 }
 
@@ -180,7 +236,8 @@ function addSeries(view, result) {
         data: JSON.stringify({
             Name: result.Name,
             ProductionYear: result.ProductionYear,
-            ProviderIds: result.ProviderIds
+            ProviderIds: result.ProviderIds,
+            Tags: parseTags(view.querySelector('#AddTags').value)
         }),
         dataType: 'json'
     }).then(function (res) {
@@ -249,6 +306,42 @@ function renderItems(view, items) {
             : 'Missing from library';
         card.appendChild(sub);
 
+        const tags = item.Tags || [];
+        if (tags.length) {
+            const tagsWrap = document.createElement('div');
+            tagsWrap.className = 'wl-tags';
+            tags.forEach(function (t) {
+                const chip = document.createElement('span');
+                chip.className = 'wl-tag';
+                chip.textContent = t;
+                tagsWrap.appendChild(chip);
+            });
+            card.appendChild(tagsWrap);
+        }
+
+        if (item.Exists && item.Id) {
+            const editWrap = document.createElement('div');
+            editWrap.className = 'wl-tags-edit';
+
+            const editInput = document.createElement('input');
+            editInput.setAttribute('is', 'emby-input');
+            editInput.type = 'text';
+            editInput.value = tags.join(', ');
+            editInput.placeholder = 'tags';
+
+            const saveButton = document.createElement('button');
+            saveButton.setAttribute('is', 'emby-button');
+            saveButton.className = 'raised';
+            saveButton.textContent = 'Save tags';
+            saveButton.addEventListener('click', function () {
+                saveTags(view, item.Id, parseTags(editInput.value));
+            });
+
+            editWrap.appendChild(editInput);
+            editWrap.appendChild(saveButton);
+            card.appendChild(editWrap);
+        }
+
         const removeButton = document.createElement('button');
         removeButton.setAttribute('is', 'emby-button');
         removeButton.className = 'raised button-delete wl-add';
@@ -284,6 +377,22 @@ function removeItem(view, id) {
     }).catch(function () {
         Dashboard.hideLoadingMsg();
         Dashboard.alert('Remove failed.');
+    });
+}
+
+function saveTags(view, id, tags) {
+    Dashboard.showLoadingMsg();
+    ApiClient.ajax({
+        type: 'PUT',
+        url: ApiClient.getUrl('Plugin/Watchlist/Items/' + id + '/Tags'),
+        contentType: 'application/json',
+        data: JSON.stringify(tags)
+    }).then(function () {
+        Dashboard.hideLoadingMsg();
+        loadItems(view);
+    }).catch(function () {
+        Dashboard.hideLoadingMsg();
+        Dashboard.alert('Saving tags failed.');
     });
 }
 

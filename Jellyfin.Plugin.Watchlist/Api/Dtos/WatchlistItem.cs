@@ -1,3 +1,5 @@
+using System;
+
 namespace Jellyfin.Plugin.Watchlist.Api.Dtos
 {
     /// <summary>
@@ -34,5 +36,10 @@ namespace Jellyfin.Plugin.Watchlist.Api.Dtos
         /// Gets or sets a value indicating whether the underlying item still exists in the library.
         /// </summary>
         public bool Exists { get; set; }
+
+        /// <summary>
+        /// Gets or sets the tags currently applied to the series.
+        /// </summary>
+        public string[] Tags { get; set; } = Array.Empty<string>();
     }
 }

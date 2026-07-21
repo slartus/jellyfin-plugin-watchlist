@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace Jellyfin.Plugin.Watchlist.Api.Dtos
@@ -21,5 +22,11 @@ namespace Jellyfin.Plugin.Watchlist.Api.Dtos
         /// Gets or sets the external provider ids (e.g. Tvdb, Tmdb, Imdb) to seed the series with.
         /// </summary>
         public Dictionary<string, string> ProviderIds { get; set; } = new Dictionary<string, string>();
+
+        /// <summary>
+        /// Gets or sets the tags to keep applied to the series (used only to separate the added
+        /// series into filterable groups; they do not affect episode population).
+        /// </summary>
+        public string[] Tags { get; set; } = Array.Empty<string>();
     }
 }

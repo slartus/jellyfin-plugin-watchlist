@@ -14,6 +14,10 @@
         .wl-card .wl-add { margin-top: auto; }
         .wl-list-item { display: flex; gap: 1em; align-items: center; padding: 0.6em 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
         .wl-list-item .wl-list-text { flex: 1; }
+        .wl-tags { display: flex; flex-wrap: wrap; gap: 0.3em; margin-top: 0.15em; }
+        .wl-tag { font-size: 0.7em; color: rgba(255,255,255,0.85); background: rgba(120,170,255,0.18); padding: 1px 7px; border-radius: 10px; }
+        .wl-tags-edit { display: flex; gap: 0.4em; margin-top: 0.25em; }
+        .wl-tags-edit input { flex: 1; min-width: 0; }
     </style>
     <div data-role="content">
         <div class="content-primary">
@@ -28,9 +32,10 @@
             </p>
 
             <form id="WatchlistSettingsForm">
-                <div class="inputContainer">
-                    <input is="emby-input" id="TargetLibraryName" type="text" label="Target library name" />
-                    <div class="fieldDescription">Name of an existing Shows library where virtual series are added (e.g. "Сериалы-Ожидаемое").</div>
+                <div class="selectContainer">
+                    <label class="selectLabel" for="TargetLibraryName">Target library</label>
+                    <select is="emby-select" id="TargetLibraryName"></select>
+                    <div class="fieldDescription">Existing Shows library where virtual series are added (e.g. "Сериалы-Ожидаемое").</div>
                 </div>
                 <div class="inputContainer">
                     <input is="emby-input" id="RefreshIntervalHours" type="number" min="1" max="720" label="Refresh interval (hours)" />
@@ -39,6 +44,10 @@
                 <div class="inputContainer">
                     <input is="emby-input" id="TmdbApiKey" type="text" label="TMDb API key (v3)" />
                     <div class="fieldDescription">Used by the plugin's own "Watchlist Missing Episodes (TMDb)" fetcher. Free key from themoviedb.org.</div>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" id="DefaultTags" type="text" label="Default tags (comma-separated)" />
+                    <div class="fieldDescription">Pre-filled in the add form; also applied when a series is added without explicit tags (e.g. from the API). Tags only separate the added series for filtering (Filters &#8594; Tags); they do not affect episode population.</div>
                 </div>
                 <div class="checkboxContainer checkboxContainer-withDescription">
                     <label>
@@ -55,6 +64,10 @@
             <div class="inputContainer" style="display:flex; gap:1em; align-items:flex-end;">
                 <input is="emby-input" id="SearchName" type="text" label="Series name" style="flex:1;" />
                 <button is="emby-button" id="SearchButton" type="button" class="raised"><span>Search</span></button>
+            </div>
+            <div class="inputContainer">
+                <input is="emby-input" id="AddTags" type="text" label="Tags (comma-separated)" />
+                <div class="fieldDescription">Applied to the series you add below. Used only to separate them for filtering.</div>
             </div>
             <div id="SearchResults" class="itemsContainer"></div>
 
