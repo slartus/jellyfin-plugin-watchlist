@@ -104,22 +104,6 @@ namespace Jellyfin.Plugin.Watchlist.Tmdb
             return GetAsync<TmdbSeasonDetail>(url, cancellationToken);
         }
 
-        /// <summary>
-        /// Gets the external ids (IMDb, TheTVDB) for a series.
-        /// </summary>
-        /// <param name="tmdbId">The TMDb series id.</param>
-        /// <param name="cancellationToken">The cancellation token.</param>
-        /// <returns>The external ids or null.</returns>
-        public Task<TmdbExternalIds?> GetExternalIdsAsync(int tmdbId, CancellationToken cancellationToken)
-        {
-            var url = string.Concat(
-                BaseUrl,
-                "/tv/",
-                tmdbId.ToString(CultureInfo.InvariantCulture),
-                "/external_ids");
-            return GetAsync<TmdbExternalIds>(url, cancellationToken);
-        }
-
         private async Task<T?> GetAsync<T>(string url, CancellationToken cancellationToken)
             where T : class
         {
@@ -131,7 +115,7 @@ namespace Jellyfin.Plugin.Watchlist.Tmdb
             }
 
             var separator = url.Contains('?', StringComparison.Ordinal) ? "&" : "?";
-            var requestUrl = string.Concat(url, separator, "api_key=", apiKey);
+            var requestUrl = string.Concat(url, separator, "api_key=", Uri.EscapeDataString(apiKey));
 
             try
             {

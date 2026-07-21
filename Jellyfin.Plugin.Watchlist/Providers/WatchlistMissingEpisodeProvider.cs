@@ -1,16 +1,19 @@
 using System;
-using System.Collections.Generic;
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Linq;
 using System.Threading;
+using System.Threading.Channels;
 using System.Threading.Tasks;
 using Jellyfin.Data.Events;
 using Jellyfin.Plugin.Watchlist.Tmdb;
 using MediaBrowser.Controller.BaseItemManager;
+using MediaBrowser.Controller.Entities;
 using MediaBrowser.Controller.Entities.TV;
 using MediaBrowser.Controller.Library;
 using MediaBrowser.Controller.Providers;
 using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.IO;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -18,16 +21,29 @@ namespace Jellyfin.Plugin.Watchlist.Providers
 {
     /// <summary>
     /// The plugin's own "missing episode" fetcher. When enabled for a library, it populates virtual
-    /// seasons and episodes (with air dates) for a series from TMDb, mirroring the role of TheTVDB's
-    /// Missing Episode Fetcher but sourcing data from TMDb.
+    /// seasons and episodes (with air dates, ratings and TMDb ids) for a series from TMDb.
+    /// Series refreshes and additions are coalesced onto a single background worker so the library
+    /// scan thread is never blocked on network I/O and a given series is only populated once at a time.
     /// </summary>
-    public class WatchlistMissingEpisodeProvider : IHostedService
+    public class WatchlistMissingEpisodeProvider : IHostedService, IDisposable
     {
+        private const string MetadataLanguage = "ru-RU";
+
         private readonly IProviderManager _providerManager;
         private readonly ILibraryManager _libraryManager;
         private readonly IBaseItemManager _baseItemManager;
+        private readonly IFileSystem _fileSystem;
         private readonly TmdbClient _tmdbClient;
         private readonly ILogger<WatchlistMissingEpisodeProvider> _logger;
+
+        private readonly Channel<Guid> _queue = Channel.CreateUnbounded<Guid>(new UnboundedChannelOptions
+        {
+            SingleReader = true
+        });
+
+        private readonly ConcurrentDictionary<Guid, byte> _pending = new ConcurrentDictionary<Guid, byte>();
+        private readonly CancellationTokenSource _stopTokenSource = new CancellationTokenSource();
+        private Task? _worker;
 
         /// <summary>
         /// Initializes a new instance of the <see cref="WatchlistMissingEpisodeProvider"/> class.
@@ -35,18 +51,21 @@ namespace Jellyfin.Plugin.Watchlist.Providers
         /// <param name="providerManager">The provider manager.</param>
         /// <param name="libraryManager">The library manager.</param>
         /// <param name="baseItemManager">The base item manager.</param>
+        /// <param name="fileSystem">The file system.</param>
         /// <param name="tmdbClient">The TMDb client.</param>
         /// <param name="logger">The logger.</param>
         public WatchlistMissingEpisodeProvider(
             IProviderManager providerManager,
             ILibraryManager libraryManager,
             IBaseItemManager baseItemManager,
+            IFileSystem fileSystem,
             TmdbClient tmdbClient,
             ILogger<WatchlistMissingEpisodeProvider> logger)
         {
             _providerManager = providerManager;
             _libraryManager = libraryManager;
             _baseItemManager = baseItemManager;
+            _fileSystem = fileSystem;
             _tmdbClient = tmdbClient;
             _logger = logger;
         }
@@ -56,15 +75,56 @@ namespace Jellyfin.Plugin.Watchlist.Providers
         {
             _providerManager.RefreshCompleted += OnRefreshComplete;
             _libraryManager.ItemAdded += OnItemAdded;
+            _worker = Task.Run(() => ProcessQueueAsync(_stopTokenSource.Token), CancellationToken.None);
             return Task.CompletedTask;
         }
 
         /// <inheritdoc />
-        public Task StopAsync(CancellationToken cancellationToken)
+        public async Task StopAsync(CancellationToken cancellationToken)
         {
             _providerManager.RefreshCompleted -= OnRefreshComplete;
             _libraryManager.ItemAdded -= OnItemAdded;
-            return Task.CompletedTask;
+            _queue.Writer.TryComplete();
+            await _stopTokenSource.CancelAsync().ConfigureAwait(false);
+
+            if (_worker is not null)
+            {
+                try
+                {
+                    await _worker.ConfigureAwait(false);
+                }
+                catch (OperationCanceledException)
+                {
+                    // expected on shutdown
+                }
+            }
+        }
+
+        /// <inheritdoc />
+        public void Dispose()
+        {
+            Dispose(true);
+            GC.SuppressFinalize(this);
+        }
+
+        /// <summary>
+        /// Releases resources.
+        /// </summary>
+        /// <param name="disposing">Whether managed resources should be released.</param>
+        protected virtual void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _stopTokenSource.Dispose();
+            }
+        }
+
+        private void OnRefreshComplete(object? sender, GenericEventArgs<BaseItem> eventArgs)
+        {
+            if (eventArgs.Argument is Series series)
+            {
+                Enqueue(series);
+            }
         }
 
         private void OnItemAdded(object? sender, ItemChangeEventArgs eventArgs)
@@ -82,40 +142,56 @@ namespace Jellyfin.Plugin.Watchlist.Providers
                 _ => null
             };
 
-            if (series is null || !IsEnabledForLibrary(series))
+            if (series is not null)
             {
-                return;
-            }
-
-            try
-            {
-                HandleSeriesAsync(series, CancellationToken.None).GetAwaiter().GetResult();
-            }
-            catch (Exception ex)
-            {
-                _logger.LogWarning(ex, "Failed to populate episodes for {SeriesName}", series.Name);
+                Enqueue(series);
             }
         }
 
-        private void OnRefreshComplete(object? sender, GenericEventArgs<MediaBrowser.Controller.Entities.BaseItem> eventArgs)
+        private void Enqueue(Series series)
         {
-            if (eventArgs.Argument is not Series series)
-            {
-                return;
-            }
-
             if (!IsEnabledForLibrary(series))
             {
                 return;
             }
 
+            // Coalesce: only queue a series that is not already waiting to be processed.
+            if (_pending.TryAdd(series.Id, 0))
+            {
+                _queue.Writer.TryWrite(series.Id);
+            }
+        }
+
+        private async Task ProcessQueueAsync(CancellationToken cancellationToken)
+        {
             try
             {
-                HandleSeriesAsync(series, CancellationToken.None).GetAwaiter().GetResult();
+                await foreach (var seriesId in _queue.Reader.ReadAllAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    _pending.TryRemove(seriesId, out _);
+
+                    if (_libraryManager.GetItemById(seriesId) is not Series series || !IsEnabledForLibrary(series))
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        await HandleSeriesAsync(series, cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogWarning(ex, "Failed to populate episodes for {SeriesName}", series.Name);
+                    }
+                }
             }
-            catch (Exception ex)
+            catch (OperationCanceledException)
             {
-                _logger.LogWarning(ex, "Failed to populate episodes for {SeriesName}", series.Name);
+                // expected on shutdown
             }
         }
 
@@ -135,7 +211,7 @@ namespace Jellyfin.Plugin.Watchlist.Providers
                 return;
             }
 
-            var detail = await _tmdbClient.GetSeriesAsync(tmdbId, "ru-RU", cancellationToken).ConfigureAwait(false);
+            var detail = await _tmdbClient.GetSeriesAsync(tmdbId, MetadataLanguage, cancellationToken).ConfigureAwait(false);
             if (detail is null)
             {
                 return;
@@ -145,11 +221,13 @@ namespace Jellyfin.Plugin.Watchlist.Providers
 
             foreach (var tmdbSeason in detail.Seasons.Where(s => s.SeasonNumber > 0))
             {
+                cancellationToken.ThrowIfCancellationRequested();
+
                 var season = existingSeasons.FirstOrDefault(s => s.IndexNumber == tmdbSeason.SeasonNumber)
                     ?? AddVirtualSeason(series, tmdbSeason);
 
                 var seasonDetail = await _tmdbClient
-                    .GetSeasonAsync(tmdbId, tmdbSeason.SeasonNumber, "ru-RU", cancellationToken)
+                    .GetSeasonAsync(tmdbId, tmdbSeason.SeasonNumber, MetadataLanguage, cancellationToken)
                     .ConfigureAwait(false);
                 if (seasonDetail is null)
                 {
@@ -186,12 +264,26 @@ namespace Jellyfin.Plugin.Watchlist.Providers
                     string.Concat(series.Id.ToString("N", CultureInfo.InvariantCulture), "season", tmdbSeason.SeasonNumber.ToString(CultureInfo.InvariantCulture)),
                     typeof(Season)),
                 IsVirtualItem = true,
+                Overview = tmdbSeason.Overview,
                 SeriesId = series.Id,
                 SeriesName = series.Name,
                 SeriesPresentationUniqueKey = series.GetPresentationUniqueKey()
             };
 
+            if (tmdbSeason.Id > 0)
+            {
+                season.SetProviderId(MetadataProvider.Tmdb, tmdbSeason.Id.ToString(CultureInfo.InvariantCulture));
+            }
+
+            if (DateTime.TryParse(tmdbSeason.AirDate, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var airDate))
+            {
+                season.PremiereDate = airDate;
+                season.ProductionYear = airDate.Year;
+            }
+
+            season.PresentationUniqueKey = season.GetPresentationUniqueKey();
             series.AddChild(season);
+            QueueImageRefresh(season.Id);
             _logger.LogDebug("Created virtual season {Season} for {Series}", season.IndexNumber, series.Name);
             return season;
         }
@@ -216,23 +308,64 @@ namespace Jellyfin.Plugin.Watchlist.Providers
                 SeriesId = series.Id,
                 SeriesName = series.Name,
                 SeasonName = season.Name,
-                SeriesPresentationUniqueKey = series.GetPresentationUniqueKey(),
-                Overview = tmdbEpisode.Overview
+                SeriesPresentationUniqueKey = series.GetPresentationUniqueKey()
             };
 
-            if (DateTime.TryParse(tmdbEpisode.AirDate, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var airDate))
+            if (tmdbEpisode.Id > 0)
             {
+                episode.SetProviderId(MetadataProvider.Tmdb, tmdbEpisode.Id.ToString(CultureInfo.InvariantCulture));
+            }
+
+            DateTime? premiereDate = null;
+            if (DateTime.TryParse(tmdbEpisode.AirDate, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var airDate))
+            {
+                premiereDate = airDate;
                 episode.PremiereDate = airDate;
                 episode.ProductionYear = airDate.Year;
             }
+
+            episode.Overview = BuildOverview(tmdbEpisode.Overview, premiereDate);
 
             if (tmdbEpisode.VoteAverage > 0)
             {
                 episode.CommunityRating = tmdbEpisode.VoteAverage;
             }
 
+            if (tmdbEpisode.Runtime is > 0)
+            {
+                episode.RunTimeTicks = TimeSpan.FromMinutes(tmdbEpisode.Runtime.Value).Ticks;
+            }
+
             episode.PresentationUniqueKey = episode.GetPresentationUniqueKey();
             season.AddChild(episode);
+            QueueImageRefresh(episode.Id);
+        }
+
+        // Известное ограничение: префикс проставляется при создании эпизода и не переписывается
+        // на последующих проходах (создаём только недостающие номера), поэтому у вышедшего позже
+        // эпизода строка "Выйдет ..." остаётся до замены на реальный файл или полного refresh.
+        private static string? BuildOverview(string? overview, DateTime? premiereDate)
+        {
+            if (premiereDate is null || premiereDate.Value.Date <= DateTime.UtcNow.Date)
+            {
+                return overview;
+            }
+
+            var culture = CultureInfo.GetCultureInfo(MetadataLanguage);
+            var line = string.Concat("Выйдет ", premiereDate.Value.ToString("d MMMM yyyy", culture));
+            return string.IsNullOrEmpty(overview) ? line : string.Concat(line, "\n\n", overview);
+        }
+
+        private void QueueImageRefresh(Guid itemId)
+        {
+            _providerManager.QueueRefresh(
+                itemId,
+                new MetadataRefreshOptions(new DirectoryService(_fileSystem))
+                {
+                    MetadataRefreshMode = MetadataRefreshMode.Default,
+                    ImageRefreshMode = MetadataRefreshMode.Default
+                },
+                RefreshPriority.Low);
         }
     }
 }

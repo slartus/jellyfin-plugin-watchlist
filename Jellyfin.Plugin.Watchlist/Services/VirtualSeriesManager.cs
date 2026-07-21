@@ -25,6 +25,8 @@ namespace Jellyfin.Plugin.Watchlist.Services
         private const string PlaceholderStrmContent = "# Watchlist placeholder - replace when the real episode is downloaded";
         private const string MetadataLanguage = "ru-RU";
 
+        private static readonly object ConfigLock = new object();
+
         private readonly ILibraryManager _libraryManager;
         private readonly IProviderManager _providerManager;
         private readonly IFileSystem _fileSystem;
@@ -94,14 +96,42 @@ namespace Jellyfin.Plugin.Watchlist.Services
                         ImageUrl = r.ImageUrl,
                         Overview = r.Overview,
                         SearchProviderName = r.SearchProviderName,
-                        ProviderIds = r.ProviderIds is null
-                            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-                            : new Dictionary<string, string>(r.ProviderIds, StringComparer.OrdinalIgnoreCase)
+                        ProviderIds = NormalizeProviderIds(r.ProviderIds)
                     });
                 }
             }
 
             return results;
+        }
+
+        private static Dictionary<string, string> NormalizeProviderIds(IReadOnlyDictionary<string, string>? providerIds)
+        {
+            var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (providerIds is null)
+            {
+                return result;
+            }
+
+            foreach (var pair in providerIds)
+            {
+                if (string.IsNullOrEmpty(pair.Value))
+                {
+                    continue;
+                }
+
+                var key = pair.Key.ToUpperInvariant() switch
+                {
+                    "TMDB" => "Tmdb",
+                    "IMDB" => "Imdb",
+                    "TVDB" => "Tvdb",
+                    "TVRAGE" => "TvRage",
+                    "KINOPOISK" => "Kinopoisk",
+                    _ => pair.Key
+                };
+                result[key] = pair.Value;
+            }
+
+            return result;
         }
 
         private static void AddUnique(List<WatchlistSearchResult> results, HashSet<string> seen, WatchlistSearchResult candidate)
@@ -131,6 +161,13 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 return Task.FromResult(Fail("Plugin is not initialized."));
             }
 
+            if (string.IsNullOrWhiteSpace(request.Name) || string.IsNullOrWhiteSpace(Sanitize(request.Name)))
+            {
+                return Task.FromResult(Fail("A series name is required."));
+            }
+
+            request.ProviderIds = NormalizeProviderIds(request.ProviderIds);
+
             if (string.IsNullOrWhiteSpace(config.TargetLibraryName))
             {
                 return Task.FromResult(Fail("Target library is not configured. Set it on the plugin page first."));
@@ -154,12 +191,18 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 });
             }
 
-            var seriesFolder = Path.Combine(libraryPath, BuildFolderName(request));
+            var folderName = BuildFolderName(request);
+            if (string.IsNullOrWhiteSpace(folderName))
+            {
+                return Task.FromResult(Fail("Could not build a valid folder name for this series."));
+            }
+
+            var seriesFolder = Path.Combine(libraryPath, folderName);
             try
             {
                 WriteAnchor(seriesFolder, request);
             }
-            catch (IOException ex)
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
             {
                 _logger.LogError(ex, "Failed to write placeholder for {Name}", request.Name);
                 return Task.FromResult(Fail("Failed to write placeholder files. Check library path permissions."));
@@ -187,14 +230,16 @@ namespace Jellyfin.Plugin.Watchlist.Services
             }
 
             var results = await SearchAsync(name, cancellationToken).ConfigureAwait(false);
-            var match = results.FirstOrDefault(r =>
-                    r.ProviderIds.Count > 0
-                    && (year is null || r.ProductionYear is null || r.ProductionYear == year))
+
+            // The fetcher needs a TMDb id, so prefer TMDb matches (optionally year-disambiguated).
+            bool HasTmdb(WatchlistSearchResult r) => r.ProviderIds.ContainsKey("Tmdb");
+            var match = results.FirstOrDefault(r => HasTmdb(r) && (year is null || r.ProductionYear is null || r.ProductionYear == year))
+                ?? results.FirstOrDefault(HasTmdb)
                 ?? results.FirstOrDefault(r => r.ProviderIds.Count > 0);
 
             if (match is null)
             {
-                return Fail(string.Concat("No provider match found for '", name, "'."));
+                return Fail(string.Concat("No usable match found for '", name, "'."));
             }
 
             return await AddAsync(
@@ -216,9 +261,10 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 return Array.Empty<WatchlistItem>();
             }
 
+            var snapshot = config.AddedFolders;
             var items = new List<WatchlistItem>();
             var surviving = new List<string>();
-            foreach (var folder in config.AddedFolders)
+            foreach (var folder in snapshot)
             {
                 if (_libraryManager.FindByPath(folder, true) is not Series series)
                 {
@@ -240,10 +286,22 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 });
             }
 
-            if (surviving.Count != config.AddedFolders.Length)
+            if (surviving.Count != snapshot.Length)
             {
-                config.AddedFolders = surviving.ToArray();
-                Plugin.Instance?.SaveConfiguration();
+                var survivingSet = new HashSet<string>(surviving, StringComparer.Ordinal);
+                var originalSet = new HashSet<string>(snapshot, StringComparer.Ordinal);
+                lock (ConfigLock)
+                {
+                    // Keep survivors plus any folder added concurrently since this method started.
+                    var kept = config.AddedFolders
+                        .Where(f => survivingSet.Contains(f) || !originalSet.Contains(f))
+                        .ToArray();
+                    if (kept.Length != config.AddedFolders.Length)
+                    {
+                        config.AddedFolders = kept;
+                        Plugin.Instance?.SaveConfiguration();
+                    }
+                }
             }
 
             return items;
@@ -252,17 +310,16 @@ namespace Jellyfin.Plugin.Watchlist.Services
         /// <inheritdoc />
         public bool Remove(Guid id)
         {
-            var item = _libraryManager.GetItemById(id);
-            if (item is null)
+            if (_libraryManager.GetItemById(id) is not Series series)
             {
                 return false;
             }
 
-            var folder = item is Series series ? series.ContainingFolderPath : item.ContainingFolderPath;
+            var folder = series.ContainingFolderPath;
             DeleteFolderSafe(folder);
             Untrack(folder);
 
-            _libraryManager.DeleteItem(item, new DeleteOptions { DeleteFileLocation = false }, true);
+            _libraryManager.DeleteItem(series, new DeleteOptions { DeleteFileLocation = false }, true);
             _logger.LogInformation("Removed watchlist series {Id} ({Folder})", id, folder);
             return true;
         }
@@ -464,14 +521,17 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 return;
             }
 
-            var current = plugin.Configuration.AddedFolders;
-            if (current.Contains(folder, StringComparer.Ordinal))
+            lock (ConfigLock)
             {
-                return;
-            }
+                var current = plugin.Configuration.AddedFolders;
+                if (current.Contains(folder, StringComparer.Ordinal))
+                {
+                    return;
+                }
 
-            plugin.Configuration.AddedFolders = current.Append(folder).ToArray();
-            plugin.SaveConfiguration();
+                plugin.Configuration.AddedFolders = current.Append(folder).ToArray();
+                plugin.SaveConfiguration();
+            }
         }
 
         private void Untrack(string folder)
@@ -482,16 +542,19 @@ namespace Jellyfin.Plugin.Watchlist.Services
                 return;
             }
 
-            var current = plugin.Configuration.AddedFolders;
-            if (!current.Contains(folder, StringComparer.Ordinal))
+            lock (ConfigLock)
             {
-                return;
-            }
+                var current = plugin.Configuration.AddedFolders;
+                if (!current.Contains(folder, StringComparer.Ordinal))
+                {
+                    return;
+                }
 
-            plugin.Configuration.AddedFolders = current
-                .Where(x => !string.Equals(x, folder, StringComparison.Ordinal))
-                .ToArray();
-            plugin.SaveConfiguration();
+                plugin.Configuration.AddedFolders = current
+                    .Where(x => !string.Equals(x, folder, StringComparison.Ordinal))
+                    .ToArray();
+                plugin.SaveConfiguration();
+            }
         }
     }
 }

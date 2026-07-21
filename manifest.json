@@ -9,8 +9,16 @@
     "imageUrl": "https://raw.githubusercontent.com/slartus/jellyfin-plugin-watchlist/main/doc/logo.png",
     "versions": [
       {
+        "version": "1.0.2.0",
+        "changelog": "Self-review hardening: non-blocking background populate queue, TMDb ids/runtime/rating on virtual items, concurrency-safe tracking, input validation.",
+        "targetAbi": "10.11.11.0",
+        "sourceUrl": "https://github.com/slartus/jellyfin-plugin-watchlist/releases/download/v1.0.2.0/watchlist_1.0.2.0.zip",
+        "checksum": "75bb362676f34d1f0dcf1f27f4f2c973",
+        "timestamp": "2026-07-21T07:19:59Z"
+      },
+      {
         "version": "1.0.1.0",
-        "changelog": "Virtual episodes now carry the TMDb community rating. Initial feature set: TMDb search, one-click add with placeholder anchor, own \"Watchlist Missing Episodes (TMDb)\" fetcher, configurable target library and refresh interval, managed list with manual removal, REST API.",
+        "changelog": "Virtual episodes carry the TMDb community rating.",
         "targetAbi": "10.11.11.0",
         "sourceUrl": "https://github.com/slartus/jellyfin-plugin-watchlist/releases/download/v1.0.1.0/watchlist_1.0.1.0.zip",
         "checksum": "de1d7800b4f05c4401fb72b83758d4f8",

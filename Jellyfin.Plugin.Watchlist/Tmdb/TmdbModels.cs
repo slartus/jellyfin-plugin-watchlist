@@ -87,6 +87,12 @@ namespace Jellyfin.Plugin.Watchlist.Tmdb
     public class TmdbSeasonBrief
     {
         /// <summary>
+        /// Gets or sets the TMDb season id.
+        /// </summary>
+        [JsonPropertyName("id")]
+        public int Id { get; set; }
+
+        /// <summary>
         /// Gets or sets the season number.
         /// </summary>
         [JsonPropertyName("season_number")]
@@ -103,6 +109,24 @@ namespace Jellyfin.Plugin.Watchlist.Tmdb
         /// </summary>
         [JsonPropertyName("name")]
         public string? Name { get; set; }
+
+        /// <summary>
+        /// Gets or sets the season overview.
+        /// </summary>
+        [JsonPropertyName("overview")]
+        public string? Overview { get; set; }
+
+        /// <summary>
+        /// Gets or sets the air date (yyyy-MM-dd).
+        /// </summary>
+        [JsonPropertyName("air_date")]
+        public string? AirDate { get; set; }
+
+        /// <summary>
+        /// Gets or sets the poster path.
+        /// </summary>
+        [JsonPropertyName("poster_path")]
+        public string? PosterPath { get; set; }
     }
 
     /// <summary>
@@ -134,6 +158,12 @@ namespace Jellyfin.Plugin.Watchlist.Tmdb
     /// </summary>
     public class TmdbEpisode
     {
+        /// <summary>
+        /// Gets or sets the TMDb episode id.
+        /// </summary>
+        [JsonPropertyName("id")]
+        public int Id { get; set; }
+
         /// <summary>
         /// Gets or sets the episode number.
         /// </summary>
@@ -169,23 +199,11 @@ namespace Jellyfin.Plugin.Watchlist.Tmdb
         /// </summary>
         [JsonPropertyName("vote_average")]
         public float VoteAverage { get; set; }
-    }
-
-    /// <summary>
-    /// TMDb external ids for a series.
-    /// </summary>
-    public class TmdbExternalIds
-    {
-        /// <summary>
-        /// Gets or sets the IMDb id.
-        /// </summary>
-        [JsonPropertyName("imdb_id")]
-        public string? ImdbId { get; set; }
 
         /// <summary>
-        /// Gets or sets the TheTVDB id.
+        /// Gets or sets the runtime in minutes.
         /// </summary>
-        [JsonPropertyName("tvdb_id")]
-        public int? TvdbId { get; set; }
+        [JsonPropertyName("runtime")]
+        public int? Runtime { get; set; }
     }
 }
