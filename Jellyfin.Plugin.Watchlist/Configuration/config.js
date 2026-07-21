@@ -227,6 +227,7 @@ function renderItems(view, items) {
         removeButton.setAttribute('is', 'emby-button');
         removeButton.className = 'raised button-delete';
         removeButton.textContent = 'Remove';
+        removeButton.title = 'Deletes the series from the library and removes its placeholder files.';
         removeButton.addEventListener('click', function () {
             removeItem(view, item.Id);
         });
