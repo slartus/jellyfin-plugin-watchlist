@@ -1,0 +1,455 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using Jellyfin.Data.Enums;
+using Jellyfin.Plugin.Watchlist.Api.Dtos;
+using Jellyfin.Plugin.Watchlist.Tmdb;
+using MediaBrowser.Controller.Entities;
+using MediaBrowser.Controller.Entities.TV;
+using MediaBrowser.Controller.Library;
+using MediaBrowser.Controller.Providers;
+using MediaBrowser.Model.Entities;
+using MediaBrowser.Model.IO;
+using Microsoft.Extensions.Logging;
+
+namespace Jellyfin.Plugin.Watchlist.Services
+{
+    /// <inheritdoc />
+    public class VirtualSeriesManager : IVirtualSeriesManager
+    {
+        private const string PlaceholderStrmContent = "# Watchlist placeholder - replace when the real episode is downloaded";
+        private const string MetadataLanguage = "ru-RU";
+
+        private readonly ILibraryManager _libraryManager;
+        private readonly IProviderManager _providerManager;
+        private readonly IFileSystem _fileSystem;
+        private readonly TmdbClient _tmdbClient;
+        private readonly ILogger<VirtualSeriesManager> _logger;
+
+        /// <summary>
+        /// Initializes a new instance of the <see cref="VirtualSeriesManager"/> class.
+        /// </summary>
+        /// <param name="libraryManager">The library manager.</param>
+        /// <param name="providerManager">The provider manager.</param>
+        /// <param name="fileSystem">The file system.</param>
+        /// <param name="tmdbClient">The TMDb client.</param>
+        /// <param name="logger">The logger.</param>
+        public VirtualSeriesManager(
+            ILibraryManager libraryManager,
+            IProviderManager providerManager,
+            IFileSystem fileSystem,
+            TmdbClient tmdbClient,
+            ILogger<VirtualSeriesManager> logger)
+        {
+            _libraryManager = libraryManager;
+            _providerManager = providerManager;
+            _fileSystem = fileSystem;
+            _tmdbClient = tmdbClient;
+            _logger = logger;
+        }
+
+        /// <inheritdoc />
+        public async Task<IReadOnlyList<WatchlistSearchResult>> SearchAsync(string name, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return Array.Empty<WatchlistSearchResult>();
+            }
+
+            if (TmdbClient.HasApiKey)
+            {
+                var found = await _tmdbClient.SearchSeriesAsync(name, MetadataLanguage, cancellationToken).ConfigureAwait(false);
+                return found.Select(ToSearchResult).ToList();
+            }
+
+            var query = new RemoteSearchQuery<SeriesInfo>
+            {
+                SearchInfo = new SeriesInfo { Name = name }
+            };
+            var results = await _providerManager
+                .GetRemoteSearchResults<Series, SeriesInfo>(query, cancellationToken)
+                .ConfigureAwait(false);
+            return results.Select(r => new WatchlistSearchResult
+            {
+                Name = r.Name,
+                ProductionYear = r.ProductionYear,
+                ImageUrl = r.ImageUrl,
+                Overview = r.Overview,
+                SearchProviderName = r.SearchProviderName,
+                ProviderIds = r.ProviderIds is null
+                    ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, string>(r.ProviderIds, StringComparer.OrdinalIgnoreCase)
+            }).ToList();
+        }
+
+        /// <inheritdoc />
+        public Task<AddSeriesResult> AddAsync(AddSeriesRequest request, CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+
+            var config = Plugin.Instance?.Configuration;
+            if (config is null)
+            {
+                return Task.FromResult(Fail("Plugin is not initialized."));
+            }
+
+            if (string.IsNullOrWhiteSpace(config.TargetLibraryName))
+            {
+                return Task.FromResult(Fail("Target library is not configured. Set it on the plugin page first."));
+            }
+
+            var libraryPath = ResolveTargetLibraryPath(config.TargetLibraryName, out var resolveError);
+            if (libraryPath is null)
+            {
+                return Task.FromResult(Fail(resolveError));
+            }
+
+            var existing = FindExistingByProviderIds(request.ProviderIds);
+            if (existing is not null)
+            {
+                _logger.LogInformation("Skip add of {Name}: already present as {ExistingName}", request.Name, existing.Name);
+                return Task.FromResult(new AddSeriesResult
+                {
+                    Created = false,
+                    Id = existing.Id.ToString("N", CultureInfo.InvariantCulture),
+                    Message = "Already present in the library."
+                });
+            }
+
+            var seriesFolder = Path.Combine(libraryPath, BuildFolderName(request));
+            try
+            {
+                WriteAnchor(seriesFolder, request);
+            }
+            catch (IOException ex)
+            {
+                _logger.LogError(ex, "Failed to write placeholder for {Name}", request.Name);
+                return Task.FromResult(Fail("Failed to write placeholder files. Check library path permissions."));
+            }
+
+            Track(seriesFolder);
+            _libraryManager.QueueLibraryScan();
+
+            _logger.LogInformation("Added watchlist series {Name} at {Folder}", request.Name, seriesFolder);
+
+            return Task.FromResult(new AddSeriesResult
+            {
+                Created = true,
+                Id = null,
+                Message = "Added. The library is scanning; seasons and episodes will appear shortly."
+            });
+        }
+
+        /// <inheritdoc />
+        public async Task<AddSeriesResult> AddByNameAsync(string name, int? year, CancellationToken cancellationToken)
+        {
+            if (string.IsNullOrWhiteSpace(name))
+            {
+                return Fail("A series name is required.");
+            }
+
+            var results = await SearchAsync(name, cancellationToken).ConfigureAwait(false);
+            var match = results.FirstOrDefault(r =>
+                    r.ProviderIds.Count > 0
+                    && (year is null || r.ProductionYear is null || r.ProductionYear == year))
+                ?? results.FirstOrDefault(r => r.ProviderIds.Count > 0);
+
+            if (match is null)
+            {
+                return Fail(string.Concat("No provider match found for '", name, "'."));
+            }
+
+            return await AddAsync(
+                new AddSeriesRequest
+                {
+                    Name = match.Name,
+                    ProductionYear = match.ProductionYear,
+                    ProviderIds = match.ProviderIds
+                },
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        /// <inheritdoc />
+        public IReadOnlyList<WatchlistItem> GetItems()
+        {
+            var config = Plugin.Instance?.Configuration;
+            if (config is null)
+            {
+                return Array.Empty<WatchlistItem>();
+            }
+
+            var items = new List<WatchlistItem>();
+            foreach (var folder in config.AddedFolders)
+            {
+                if (_libraryManager.FindByPath(folder, true) is not Series series)
+                {
+                    items.Add(new WatchlistItem { Id = folder, Name = Path.GetFileName(folder), Exists = false });
+                    continue;
+                }
+
+                var children = series.GetRecursiveChildren();
+                items.Add(new WatchlistItem
+                {
+                    Id = series.Id.ToString("N", CultureInfo.InvariantCulture),
+                    Name = series.Name,
+                    ProductionYear = series.ProductionYear,
+                    SeasonCount = children.Count(c => c is Season),
+                    EpisodeCount = children.Count(c => c is Episode),
+                    Exists = true
+                });
+            }
+
+            return items;
+        }
+
+        /// <inheritdoc />
+        public bool Remove(Guid id)
+        {
+            var item = _libraryManager.GetItemById(id);
+            if (item is null)
+            {
+                return false;
+            }
+
+            var folder = item is Series series ? series.ContainingFolderPath : item.ContainingFolderPath;
+            DeleteFolderSafe(folder);
+            Untrack(folder);
+
+            _libraryManager.DeleteItem(item, new DeleteOptions { DeleteFileLocation = false }, true);
+            _logger.LogInformation("Removed watchlist series {Id} ({Folder})", id, folder);
+            return true;
+        }
+
+        /// <inheritdoc />
+        public Task RefreshAllAsync(IProgress<double>? progress, CancellationToken cancellationToken)
+        {
+            var config = Plugin.Instance?.Configuration;
+            var folders = config?.AddedFolders ?? Array.Empty<string>();
+            if (folders.Length == 0)
+            {
+                progress?.Report(100);
+                return Task.CompletedTask;
+            }
+
+            for (var i = 0; i < folders.Length; i++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+
+                if (_libraryManager.FindByPath(folders[i], true) is Series series)
+                {
+                    _providerManager.QueueRefresh(
+                        series.Id,
+                        new MetadataRefreshOptions(new DirectoryService(_fileSystem))
+                        {
+                            MetadataRefreshMode = MetadataRefreshMode.FullRefresh,
+                            ImageRefreshMode = MetadataRefreshMode.Default
+                        },
+                        RefreshPriority.Normal);
+                }
+
+                progress?.Report((i + 1) * 100.0 / folders.Length);
+            }
+
+            return Task.CompletedTask;
+        }
+
+        internal static string BuildFolderName(AddSeriesRequest request)
+        {
+            var name = Sanitize(request.Name);
+            return request.ProductionYear is null
+                ? name
+                : string.Concat(name, " (", request.ProductionYear.Value.ToString(CultureInfo.InvariantCulture), ")");
+        }
+
+        internal string? ResolveTargetLibraryPath(string libraryName, out string error)
+        {
+            var virtualFolder = _libraryManager.GetVirtualFolders()
+                .FirstOrDefault(f => string.Equals(f.Name, libraryName, StringComparison.Ordinal));
+
+            if (virtualFolder is null)
+            {
+                error = string.Concat("Library '", libraryName, "' was not found.");
+                return null;
+            }
+
+            if (virtualFolder.CollectionType != CollectionTypeOptions.tvshows)
+            {
+                error = string.Concat("Library '", libraryName, "' is not a Shows library.");
+                return null;
+            }
+
+            if (virtualFolder.Locations.Length == 0)
+            {
+                error = string.Concat("Library '", libraryName, "' has no physical location.");
+                return null;
+            }
+
+            error = string.Empty;
+            return virtualFolder.Locations[0];
+        }
+
+        internal BaseItem? FindExistingByProviderIds(Dictionary<string, string> providerIds)
+        {
+            if (providerIds.Count == 0)
+            {
+                return null;
+            }
+
+            var matches = _libraryManager.GetItemList(new InternalItemsQuery
+            {
+                IncludeItemTypes = new[] { BaseItemKind.Series },
+                HasAnyProviderId = new Dictionary<string, string>(providerIds, StringComparer.OrdinalIgnoreCase)
+            });
+
+            return matches.Count > 0 ? matches[0] : null;
+        }
+
+        private static WatchlistSearchResult ToSearchResult(TmdbSeriesBrief brief)
+        {
+            var providerIds = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Tmdb"] = brief.Id.ToString(CultureInfo.InvariantCulture)
+            };
+
+            return new WatchlistSearchResult
+            {
+                Name = string.IsNullOrEmpty(brief.Name) ? brief.OriginalName ?? string.Empty : brief.Name,
+                OriginalName = brief.OriginalName,
+                ProductionYear = ParseYear(brief.FirstAirDate),
+                ImageUrl = string.IsNullOrEmpty(brief.PosterPath) ? null : string.Concat(TmdbClient.PosterBaseUrl, brief.PosterPath),
+                Overview = brief.Overview,
+                SearchProviderName = "TMDb",
+                ProviderIds = providerIds
+            };
+        }
+
+        private static int? ParseYear(string? date)
+        {
+            if (!string.IsNullOrEmpty(date) && date.Length >= 4
+                && int.TryParse(date.AsSpan(0, 4), NumberStyles.Integer, CultureInfo.InvariantCulture, out var year))
+            {
+                return year;
+            }
+
+            return null;
+        }
+
+        private static string Sanitize(string name)
+        {
+            var invalid = Path.GetInvalidFileNameChars();
+            var builder = new StringBuilder(name.Length);
+            foreach (var ch in name)
+            {
+                builder.Append(Array.IndexOf(invalid, ch) >= 0 ? ' ' : ch);
+            }
+
+            return builder.ToString().Trim();
+        }
+
+        private static void WriteAnchor(string seriesFolder, AddSeriesRequest request)
+        {
+            var seasonFolder = Path.Combine(seriesFolder, "Season 01");
+            Directory.CreateDirectory(seasonFolder);
+
+            File.WriteAllText(Path.Combine(seriesFolder, "tvshow.nfo"), BuildNfo(request), Encoding.UTF8);
+
+            var episodeFile = Path.Combine(seasonFolder, string.Concat(Sanitize(request.Name), " S01E01.strm"));
+            File.WriteAllText(episodeFile, PlaceholderStrmContent, Encoding.UTF8);
+        }
+
+        private static string BuildNfo(AddSeriesRequest request)
+        {
+            var builder = new StringBuilder();
+            builder.Append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<tvshow>\n");
+            builder.Append("  <title>").Append(Escape(request.Name)).Append("</title>\n");
+            if (request.ProductionYear is not null)
+            {
+                builder.Append("  <year>").Append(request.ProductionYear.Value.ToString(CultureInfo.InvariantCulture)).Append("</year>\n");
+            }
+
+            foreach (var providerId in request.ProviderIds)
+            {
+                var tag = providerId.Key switch
+                {
+                    "Tmdb" => "tmdbid",
+                    "Tvdb" => "tvdbid",
+                    "Imdb" => "imdbid",
+                    _ => null
+                };
+                if (tag is not null && !string.IsNullOrEmpty(providerId.Value))
+                {
+                    builder.Append("  <").Append(tag).Append('>').Append(Escape(providerId.Value)).Append("</").Append(tag).Append(">\n");
+                }
+            }
+
+            builder.Append("</tvshow>\n");
+            return builder.ToString();
+        }
+
+        private static string Escape(string value) =>
+            value.Replace("&", "&amp;", StringComparison.Ordinal)
+                .Replace("<", "&lt;", StringComparison.Ordinal)
+                .Replace(">", "&gt;", StringComparison.Ordinal);
+
+        private void DeleteFolderSafe(string folder)
+        {
+            try
+            {
+                if (!string.IsNullOrEmpty(folder) && Directory.Exists(folder))
+                {
+                    Directory.Delete(folder, true);
+                }
+            }
+            catch (IOException ex)
+            {
+                _logger.LogWarning(ex, "Could not delete folder {Folder}", folder);
+            }
+        }
+
+        private static AddSeriesResult Fail(string message) =>
+            new AddSeriesResult { Created = false, Message = message };
+
+        private void Track(string folder)
+        {
+            var plugin = Plugin.Instance;
+            if (plugin is null)
+            {
+                return;
+            }
+
+            var current = plugin.Configuration.AddedFolders;
+            if (current.Contains(folder, StringComparer.Ordinal))
+            {
+                return;
+            }
+
+            plugin.Configuration.AddedFolders = current.Append(folder).ToArray();
+            plugin.SaveConfiguration();
+        }
+
+        private void Untrack(string folder)
+        {
+            var plugin = Plugin.Instance;
+            if (plugin is null || string.IsNullOrEmpty(folder))
+            {
+                return;
+            }
+
+            var current = plugin.Configuration.AddedFolders;
+            if (!current.Contains(folder, StringComparer.Ordinal))
+            {
+                return;
+            }
+
+            plugin.Configuration.AddedFolders = current
+                .Where(x => !string.Equals(x, folder, StringComparison.Ordinal))
+                .ToArray();
+            plugin.SaveConfiguration();
+        }
+    }
+}

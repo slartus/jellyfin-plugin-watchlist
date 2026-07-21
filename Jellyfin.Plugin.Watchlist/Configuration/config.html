@@ -1,0 +1,57 @@
+<div data-role="page" class="page type-interior pluginConfigurationPage" data-controller="watchlist.js" id="WatchlistConfigPage">
+    <style>
+        .wl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 1em; margin-top: 1em; }
+        .wl-card { display: flex; flex-direction: column; gap: 0.35em; }
+        .wl-poster { position: relative; width: 100%; aspect-ratio: 2 / 3; border-radius: 8px; overflow: hidden; background: rgba(255,255,255,0.06); display: flex; align-items: center; justify-content: center; }
+        .wl-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+        .wl-poster .wl-noposter { color: rgba(255,255,255,0.4); font-size: 0.8em; }
+        .wl-title { font-weight: 600; font-size: 0.95em; line-height: 1.2; }
+        .wl-orig { color: rgba(255,255,255,0.55); font-size: 0.8em; line-height: 1.2; }
+        .wl-year { color: rgba(255,255,255,0.45); font-size: 0.8em; }
+        .wl-card .wl-add { margin-top: auto; }
+        .wl-list-item { display: flex; gap: 1em; align-items: center; padding: 0.6em 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
+        .wl-list-item .wl-list-text { flex: 1; }
+    </style>
+    <div data-role="content">
+        <div class="content-primary">
+
+            <h1>Watchlist</h1>
+            <p class="fieldDescription">
+                Add upcoming TV series to a Shows library. The plugin creates a lightweight placeholder so
+                the series is visible, then its own <b>"Watchlist Missing Episodes (TMDb)"</b> fetcher fills
+                seasons and episodes (with air dates) from TMDb.
+                Enable that fetcher for the target library (Dashboard &#8594; Libraries &#8594; Metadata downloaders),
+                set a TMDb API key below, and turn on the per-user "Display missing episodes within seasons" setting.
+            </p>
+
+            <form id="WatchlistSettingsForm">
+                <div class="inputContainer">
+                    <input is="emby-input" id="TargetLibraryName" type="text" label="Target library name" />
+                    <div class="fieldDescription">Name of an existing Shows library where virtual series are added (e.g. "Сериалы-Ожидаемое").</div>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" id="RefreshIntervalHours" type="number" min="1" max="720" label="Refresh interval (hours)" />
+                    <div class="fieldDescription">How often the scheduled task re-scans added series for new episodes.</div>
+                </div>
+                <div class="inputContainer">
+                    <input is="emby-input" id="TmdbApiKey" type="text" label="TMDb API key (v3)" />
+                    <div class="fieldDescription">Used by the plugin's own "Watchlist Missing Episodes (TMDb)" fetcher. Free key from themoviedb.org.</div>
+                </div>
+                <button is="emby-button" type="submit" class="raised button-submit block"><span>Save</span></button>
+            </form>
+
+            <br />
+            <h2>Add a series</h2>
+            <div class="inputContainer" style="display:flex; gap:1em; align-items:flex-end;">
+                <input is="emby-input" id="SearchName" type="text" label="Series name" style="flex:1;" />
+                <button is="emby-button" id="SearchButton" type="button" class="raised"><span>Search</span></button>
+            </div>
+            <div id="SearchResults" class="itemsContainer"></div>
+
+            <br />
+            <h2>Added series</h2>
+            <div id="AddedItems" class="itemsContainer"></div>
+
+        </div>
+    </div>
+</div>

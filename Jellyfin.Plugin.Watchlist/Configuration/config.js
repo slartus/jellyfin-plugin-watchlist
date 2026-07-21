@@ -1,0 +1,228 @@
+const pluginId = '933f23bf-ede9-46c1-b34a-4fa2b5e70f0e';
+
+function loadConfig(view) {
+    Dashboard.showLoadingMsg();
+    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+        view.querySelector('#TargetLibraryName').value = config.TargetLibraryName || '';
+        view.querySelector('#RefreshIntervalHours').value = config.RefreshIntervalHours || 24;
+        view.querySelector('#TmdbApiKey').value = config.TmdbApiKey || '';
+        Dashboard.hideLoadingMsg();
+    });
+}
+
+function saveConfig(view) {
+    Dashboard.showLoadingMsg();
+    ApiClient.getPluginConfiguration(pluginId).then(function (config) {
+        config.TargetLibraryName = view.querySelector('#TargetLibraryName').value;
+        config.RefreshIntervalHours = parseInt(view.querySelector('#RefreshIntervalHours').value, 10) || 24;
+        config.TmdbApiKey = view.querySelector('#TmdbApiKey').value;
+        ApiClient.updatePluginConfiguration(pluginId, config).then(function (result) {
+            Dashboard.processPluginConfigurationUpdateResult(result);
+        });
+    });
+}
+
+function clear(el) {
+    while (el.firstChild) {
+        el.removeChild(el.firstChild);
+    }
+}
+
+function renderResults(view, results) {
+    const container = view.querySelector('#SearchResults');
+    clear(container);
+
+    if (!results.length) {
+        container.className = '';
+        const empty = document.createElement('p');
+        empty.className = 'fieldDescription';
+        empty.textContent = 'Nothing found.';
+        container.appendChild(empty);
+        return;
+    }
+
+    container.className = 'wl-grid';
+
+    results.forEach(function (r) {
+        const card = document.createElement('div');
+        card.className = 'wl-card';
+
+        const poster = document.createElement('div');
+        poster.className = 'wl-poster';
+        if (r.ImageUrl) {
+            const img = document.createElement('img');
+            img.loading = 'lazy';
+            img.src = r.ImageUrl;
+            poster.appendChild(img);
+        } else {
+            const noPoster = document.createElement('span');
+            noPoster.className = 'wl-noposter';
+            noPoster.textContent = 'No image';
+            poster.appendChild(noPoster);
+        }
+        card.appendChild(poster);
+
+        const title = document.createElement('div');
+        title.className = 'wl-title';
+        title.textContent = r.Name;
+        card.appendChild(title);
+
+        if (r.OriginalName && r.OriginalName !== r.Name) {
+            const orig = document.createElement('div');
+            orig.className = 'wl-orig';
+            orig.textContent = r.OriginalName;
+            card.appendChild(orig);
+        }
+
+        if (r.ProductionYear) {
+            const year = document.createElement('div');
+            year.className = 'wl-year';
+            year.textContent = r.ProductionYear;
+            card.appendChild(year);
+        }
+
+        const addButton = document.createElement('button');
+        addButton.setAttribute('is', 'emby-button');
+        addButton.className = 'raised wl-add';
+        addButton.textContent = 'Add';
+        addButton.addEventListener('click', function () {
+            addSeries(view, r);
+        });
+        card.appendChild(addButton);
+
+        container.appendChild(card);
+    });
+}
+
+function search(view) {
+    const name = view.querySelector('#SearchName').value;
+    if (!name) {
+        return;
+    }
+
+    Dashboard.showLoadingMsg();
+    ApiClient.ajax({
+        type: 'GET',
+        url: ApiClient.getUrl('Plugin/Watchlist/Search', { name: name }),
+        dataType: 'json'
+    }).then(function (results) {
+        renderResults(view, results);
+        Dashboard.hideLoadingMsg();
+    }).catch(function () {
+        Dashboard.hideLoadingMsg();
+        Dashboard.alert('Search failed.');
+    });
+}
+
+function addSeries(view, result) {
+    Dashboard.showLoadingMsg();
+    ApiClient.ajax({
+        type: 'POST',
+        url: ApiClient.getUrl('Plugin/Watchlist/Add'),
+        contentType: 'application/json',
+        data: JSON.stringify({
+            Name: result.Name,
+            ProductionYear: result.ProductionYear,
+            ProviderIds: result.ProviderIds
+        }),
+        dataType: 'json'
+    }).then(function (res) {
+        Dashboard.hideLoadingMsg();
+        Dashboard.alert(res.Message);
+        loadItems(view);
+    }).catch(function () {
+        Dashboard.hideLoadingMsg();
+        Dashboard.alert('Add failed. Check the target library setting.');
+    });
+}
+
+function renderItems(view, items) {
+    const container = view.querySelector('#AddedItems');
+    clear(container);
+
+    if (!items.length) {
+        const empty = document.createElement('p');
+        empty.className = 'fieldDescription';
+        empty.textContent = 'No series added yet.';
+        container.appendChild(empty);
+        return;
+    }
+
+    items.forEach(function (item) {
+        const row = document.createElement('div');
+        row.className = 'wl-list-item';
+
+        const text = document.createElement('div');
+        text.className = 'wl-list-text';
+        const title = document.createElement('div');
+        title.className = 'listItemBodyText';
+        title.textContent = (item.Name || item.Id) + (item.ProductionYear ? ' (' + item.ProductionYear + ')' : '');
+        const sub = document.createElement('div');
+        sub.className = 'listItemBodyText secondary';
+        sub.textContent = item.Exists
+            ? (item.SeasonCount + ' seasons, ' + item.EpisodeCount + ' episodes')
+            : 'Missing from library';
+        text.appendChild(title);
+        text.appendChild(sub);
+        row.appendChild(text);
+
+        const removeButton = document.createElement('button');
+        removeButton.setAttribute('is', 'emby-button');
+        removeButton.className = 'raised button-delete';
+        removeButton.textContent = 'Remove';
+        removeButton.addEventListener('click', function () {
+            removeItem(view, item.Id);
+        });
+        row.appendChild(removeButton);
+
+        container.appendChild(row);
+    });
+}
+
+function loadItems(view) {
+    ApiClient.ajax({
+        type: 'GET',
+        url: ApiClient.getUrl('Plugin/Watchlist/Items'),
+        dataType: 'json'
+    }).then(function (items) {
+        renderItems(view, items);
+    });
+}
+
+function removeItem(view, id) {
+    Dashboard.showLoadingMsg();
+    ApiClient.ajax({
+        type: 'DELETE',
+        url: ApiClient.getUrl('Plugin/Watchlist/Items/' + id)
+    }).then(function () {
+        Dashboard.hideLoadingMsg();
+        loadItems(view);
+    }).catch(function () {
+        Dashboard.hideLoadingMsg();
+        Dashboard.alert('Remove failed.');
+    });
+}
+
+export default function (view) {
+    view.addEventListener('viewshow', function () {
+        loadConfig(view);
+        loadItems(view);
+    });
+
+    view.querySelector('#WatchlistSettingsForm').addEventListener('submit', function (e) {
+        e.preventDefault();
+        saveConfig(view);
+        return false;
+    });
+
+    view.querySelector('#SearchButton').addEventListener('click', function () {
+        search(view);
+    });
+
+    view.querySelector('#SearchName').addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') {
+            e.preventDefault();
+            search(view);
+        }
+    });
+}
